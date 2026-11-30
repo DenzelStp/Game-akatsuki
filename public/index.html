@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Akatsuki Battle Royale</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { width:100%; height:100%; background:#111; color:#eee; font-family:system-ui,sans-serif; overflow:hidden; }
+  #menu, #lobby, #end { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; padding:20px; z-index:10; background:#111; }
+  #menu input, #lobby input, #menu select, #lobby select { padding:10px; border-radius:8px; border:1px solid #444; background:#222; color:#eee; font-size:16px; width:220px; }
+  #menu button, #lobby button, #end button { padding:12px 24px; border-radius:8px; border:none; background:#c0392b; color:#fff; font-size:16px; font-weight:bold; }
+  #menu h1 { color:#e74c3c; font-size:28px; margin-bottom:8px; }
+  #code { font-size:32px; font-weight:bold; letter-spacing:6px; color:#e74c3c; }
+  .hidden { display:none !important; }
+  #game { position:absolute; inset:0; }
+  canvas { display:block; width:100%; height:100%; background:#1a3a1a; touch-action:none; }
+  #hud { position:absolute; top:8px; left:8px; right:8px; pointer-events:none; }
+  .bar { height:14px; border-radius:7px; background:#222; margin-bottom:4px; border:1px solid #444; overflow:hidden; }
+  .bar > div { height:100%; }
+  #hp > div { background:#e74c3c; }
+  #ck > div { background:#3498db; }
+  #info { font-size:12px; color:#ccc; }
+  #joy { position:absolute; left:20px; bottom:20px; width:140px; height:140px; border-radius:50%; background:rgba(255,255,255,.08); border:2px solid rgba(255,255,255,.2); touch-action:none; }
+  #joyKnob { position:absolute; left:50%; top:50%; width:60px; height:60px; margin:-30px 0 0 -30px; border-radius:50%; background:rgba(255,255,255,.35); }
+  #btns { position:absolute; right:16px; bottom:16px; display:grid; grid-template-columns:70px 70px; gap:10px; }
+  #btns button { width:70px; height:70px; border-radius:50%; border:2px solid #444; background:rgba(192,57,43,.7); color:#fff; font-weight:bold; font-size:13px; }
+  #end h2 { color:#e74c3c; font-size:32px; text-align:center; }
+  #end p { color:#eee; font-size:18px; text-align:center; }
+</style>
+</head>
+<body>
+<div id="menu">
+  <h1>AKATSUKI BR</h1>
+  <input id="name" placeholder="Tu nombre" maxlength="12">
+  <select id="char">
+    <option value="itachi">Itachi</option>
+    <option value="pain">Pain</option>
+  </select>
+  <button id="btnCreate">CREAR SALA</button>
+  <input id="joinCode" placeholder="Código" maxlength="4" style="text-transform:uppercase">
+  <button id="btnJoin">UNIRSE</button>
+  <div id="menuErr" style="color:#e74c3c;font-size:14px"></div>
+</div>
+<div id="lobby" class="hidden">
+  <p>Código de sala:</p>
+  <div id="code">----</div>
+  <div id="players"></div>
+  <button id="btnStart">INICIAR PARTIDA</button>
+</div>
+<div id="game" class="hidden">
+  <canvas id="cv"></canvas>
+  <div id="hud">
+    <div class="bar" id="hp"><div style="width:100%"></div></div>
+    <div class="bar" id="ck"><div style="width:100%"></div></div>
+    <div id="info"></div>
+  </div>
+  <div id="joy"><div id="joyKnob"></div></div>
+  <div id="btns">
+    <button data-k="0">ATQ</button>
+    <button data-k="2">HAB2</button>
+    <button data-k="1">HAB1</button>
+  </div>
+</div>
+<div id="end" class="hidden">
+  <h2 id="endTitle">Fin</h2>
+  <p id="endText"></p>
+  <button id="btnBack">VOLVER</button>
+</div>
+<script src="/socket.io/socket.io.js"></script>
+<script src="/client.js"></script>
+</body>
+  </html>
