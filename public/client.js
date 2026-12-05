@@ -1,135 +1,262 @@
+// ==========================================
+// CLIENTE 3D - LOBBY ESTILO FREE FIRE
+// ==========================================
+
 const socket = io();
-const cv = document.getElementById('cv');
-const ctx = cv.getContext('2d');
-let W = 1000, C = 500, trees = [], lastSnap = null, myId = null, zr = 480, running = false, lastTime = 0;
 const $ = id => document.getElementById(id);
 
-function resize() {
-  const r = cv.getBoundingClientRect();
-  cv.width = r.width * devicePixelRatio;
-  cv.height = r.height * devicePixelRatio;
-  ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
-}
-window.addEventListener('resize', resize);
+// --- Variables 3D ---
+let scene, camera, renderer;
+let lobbyModels = {}; // Aquí guardaremos los modelos 3D de los jugadores
+let myId = null;
+let myChar = 'itachi';
+let isHost = false;
 
-$('btnCreate').onclick = () => {
-  socket.emit('create', { name: $('name').value || 'Jugador', ch: $('char').value }, res => {
-    if (!res.ok) return $('menuErr').textContent = res.err || 'Error';
-    enterLobby(res.code, res.players, true);
-  });
+// Posiciones matemáticas para los 10 slots en un círculo
+const SLOTS_POSITIONS = [];
+const RADIUS = 6;
+for (let i = 0; i < 10; i++) {
+    const angle = (i / 10) * Math.PI * 2;
+    SLOTS_POSITIONS.push({
+        x: Math.cos(angle) * RADIUS,
+        z: Math.sin(angle) * RADIUS,
+        yaw: angle + Math.PI // Miran hacia el centro
+    });
+}
+
+// Colores de los personajes (para los modelos Low-Poly)
+const CHAR_COLORS = {
+    itachi: 0xe74c3c, pain: 0x9b59b6, kisame: 0x3498db, konan: 0x1abc9c,
+    deidara: 0xf1c40f, sasori: 0xe67e22, hidan: 0xbdc3c7, kakuzu: 0x2ecc71,
+    zetsu: 0x7f8c8d, tobi: 0xd35400
 };
-$('btnJoin').onclick = () => {
-  socket.emit('join', { code: $('joinCode').value.toUpperCase(), name: $('name').value || 'Jugador', ch: $('char').value }, res => {
-    if (!res.ok) return $('menuErr').textContent = res.err || 'Error';
-    enterLobby(res.code, res.players, res.host);
-  });
+
+// --- INICIALIZACIÓN 3D ---
+function init3D() {
+    const canvas = $('canvas-lobby');
+    
+    // Escena y Cámara
+    scene = new THREE.Scene();
+    scene.fog = new THREE.FogExp2(0x000000, 0.05); // Niebla para dar profundidad
+    
+    camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
+    camera.position.set(0, 8, 14); // Cámara arriba y atrás
+    camera.lookAt(0, 1, 0);
+
+    // Renderizador
+    renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, alpha: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2)); // Optimización para celular
+    renderer.shadowMap.enabled = false; // Apagado para rendimiento en A02s
+
+    // Luces
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+    scene.add(ambientLight);
+    
+    const spotLight = new THREE.SpotLight(0xe74c3c, 2); // Luz roja dramática
+    spotLight.position.set(0, 15, 0);
+    scene.add(spotLight);
+    
+    const spotLight2 = new THREE.SpotLight(0x3498db, 2); // Luz azul
+    spotLight2.position.set(10, 5, 10);
+    scene.add(spotLight2);
+
+    // Plataforma central
+    const platformGeo = new THREE.CylinderGeometry(RADIUS + 1.5, RADIUS + 2, 0.5, 32);
+    const platformMat = new THREE.MeshStandardMaterial({ color: 0x222222, roughness: 0.2, metalness: 0.8 });
+    const platform = new THREE.Mesh(platformGeo, platformMat);
+    platform.position.y = -0.25;
+    scene.add(platform);
+
+    // Aro de luz en el suelo
+    const ringGeo = new THREE.RingGeometry(RADIUS + 1.2, RADIUS + 1.5, 64);
+    const ringMat = new THREE.MeshBasicMaterial({ color: 0xe74c3c, side: THREE.DoubleSide, transparent: true, opacity: 0.5 });
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.01;
+    scene.add(ring);
+
+    // Iniciar bucle de renderizado
+    animate();
+    
+    // Escuchar cambios de tamaño de pantalla (cuando giran el celular)
+    window.addEventListener('resize', onWindowResize);
+}
+
+// --- CREAR UN MODELO DE PERSONAJE (Cápsula Low-Poly) ---
+function createCharacterModel(charId) {
+    const group = new THREE.Group();
+    const color = CHAR_COLORS[charId] || 0xffffff;
+
+    // Cuerpo (Cápsula)
+    const bodyGeo = new THREE.CapsuleGeometry(0.4, 1.2, 4, 8);
+    const bodyMat = new THREE.MeshStandardMaterial({ color: color, roughness: 0.4 });
+    const body = new THREE.Mesh(bodyGeo, bodyMat);
+    body.position.y = 0.8;
+    group.add(body);
+
+    // Cabeza (Esfera)
+    const headGeo = new THREE.SphereGeometry(0.3, 16, 16);
+    const headMat = new THREE.MeshStandardMaterial({ color: 0xf1c40f }); // Color piel genérico
+    const head = new THREE.Mesh(headGeo, headMat);
+    head.position.y = 1.8;
+    group.add(head);
+
+    // Nombre flotante (Usando un Sprite/Cuadro de texto)
+    // Nota: El nombre lo actualizaremos después.
+
+    return group;
+}
+
+// --- ACTUALIZAR EL LOBBY CON LOS DATOS DEL SERVIDOR ---
+function updateLobby(players, hostId) {
+    // Limpiar modelos viejos
+    for (const id in lobbyModels) {
+        scene.remove(lobbyModels[id].group);
+        scene.remove(lobbyModels[id].sprite);
+        delete lobbyModels[id];
+    }
+
+    players.forEach((player, index) => {
+        // Asignar posición del slot
+        const slot = SLOTS_POSITIONS[index];
+        
+        // Crear modelo 3D
+        const group = createCharacterModel(player.ch);
+        group.position.set(slot.x, 0, slot.z);
+        group.rotation.y = slot.yaw;
+        scene.add(group);
+
+        // Crear texto flotante (Nombre)
+        const canvas = document.createElement('canvas');
+        canvas.width = 256; canvas.height = 64;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = 'rgba(0,0,0,0.5)';
+        ctx.fillRect(0, 0, 256, 64);
+        ctx.font = 'bold 28px Arial';
+        ctx.fillStyle = '#ffffff';
+        ctx.textAlign = 'center';
+        ctx.fillText(player.name, 128, 42);
+        if (player.id === socket.id) {
+            ctx.fillStyle = '#2ecc71'; // Tu nombre en verde
+            ctx.fillText(player.name, 128, 42);
+        }
+
+        const texture = new THREE.CanvasTexture(canvas);
+        const spriteMat = new THREE.SpriteMaterial({ map: texture, depthTest: false });
+        const sprite = new THREE.Sprite(spriteMat);
+        sprite.position.set(slot.x, 2.5, slot.z); // Flota arriba de la cabeza
+        sprite.scale.set(2, 0.5, 1);
+        scene.add(sprite);
+
+        lobbyModels[player.id] = { group, sprite };
+    });
+
+    // Actualizar UI
+    $('lbl-code').innerText = currentRoomCode;
+    const me = players.find(p => p.id === socket.id);
+    if (me) {
+        $('lbl-myname').innerText = me.name;
+        $('lbl-mychar').innerText = me.ch.toUpperCase();
+    }
+
+    // Mostrar botón de iniciar solo al Host
+    isHost = (hostId === socket.id);
+    $('btnStart').style.display = isHost ? 'block' : 'none';
+}
+
+// --- BUCLE DE ANIMACIÓN 3D ---
+function animate() {
+    requestAnimationFrame(animate);
+    
+    // Rotar la cámara lentamente alrededor del centro
+    const time = Date.now() * 0.0005;
+    camera.position.x = Math.sin(time) * 14;
+    camera.position.z = Math.cos(time) * 14;
+    camera.position.y = 6 + Math.sin(time * 2) * 1; // Flotación sutil
+    camera.lookAt(0, 1, 0);
+
+    // Rotar los personajes para que miren al frente o giren (opcional)
+    for (const id in lobbyModels) {
+        lobbyModels[id].group.rotation.y += 0.005; 
+    }
+
+    renderer.render(scene, camera);
+}
+
+function onWindowResize() {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+}
+
+// --- LÓGICA DE RED Y UI (SOCKET.IO) ---
+
+let currentRoomCode = '';
+
+// Eventos de la UI
+$('btn-create').onclick = () => {
+    const name = $('input-name').value || 'Jugador';
+    const ch = $('select-char').value;
+    socket.emit('create', { name, ch }, (res) => {
+        if (!res.ok) return $('error-msg').innerText = res.err;
+        enterLobby(res.code);
+    });
 };
 
-function enterLobby(code, players, isHost) {
-  $('menu').classList.add('hidden');
-  $('lobby').classList.remove('hidden');
-  $('code').textContent = code;
-  renderLobby(players, isHost);
-}
-function renderLobby(players, isHost) {
-  $('players').innerHTML = players.map(p => `<div style="padding:4px;font-size:14px">${p.name} — <b>${p.ch}</b></div>`).join('');
-  $('btnStart').style.display = isHost ? 'inline-block' : 'none';
-}
-socket.on('lobby', d => renderLobby(d.players, d.host === socket.id));
+$('btn-join').onclick = () => {
+    const name = $('input-name').value || 'Jugador';
+    const ch = $('select-char').value;
+    const code = $('input-code').value.toUpperCase();
+    socket.emit('join', { code, name, ch }, (res) => {
+        if (!res.ok) return $('error-msg').innerText = res.err;
+        enterLobby(res.code);
+    });
+};
 
-socket.on('begin', d => {
-  trees = d.trees; W = d.W; C = d.C; myId = socket.id;
-  $('lobby').classList.add('hidden');
-  $('end').classList.add('hidden');
-  $('game').classList.remove('hidden');
-  resize(); running = true; lastTime = performance.now();
-  requestAnimationFrame(loop);
-  startInputs();
+function enterLobby(code) {
+    currentRoomCode = code;
+    myChar = $('select-char').value;
+    $('menu-screen').style.display = 'none';
+    $('lobby-screen').style.display = 'flex';
+}
+
+// Botón para abrir el panel de personajes
+$('btn-change-char').onclick = () => {
+    $('char-panel').classList.toggle('open');
+};
+
+// Seleccionar un personaje del panel
+document.querySelectorAll('.char-item').forEach(item => {
+    item.onclick = () => {
+        document.querySelectorAll('.char-item').forEach(i => i.classList.remove('selected'));
+        item.classList.add('selected');
+        myChar = item.dataset.id;
+        $('lbl-mychar').innerText = myChar.toUpperCase();
+        socket.emit('changeChar', { ch: myChar }); // Avisar al servidor
+        $('char-panel').classList.remove('open'); // Cerrar panel
+    };
 });
 
-socket.on('snap', d => {
-  lastSnap = d; zr = d.zr;
-  const me = d.players.find(p => p.id === myId);
-  if (me) {
-    const maxHp = me.ch === 'pain' ? 120 : 100;
-    $('hp').firstElementChild.style.width = Math.max(0, me.hp / maxHp * 100) + '%';
-    $('ck').firstElementChild.style.width = Math.max(0, me.chakra) + '%';
-    $('info').textContent = `${me.name} — ${me.alive ? 'vivo' : 'eliminado'}`;
-  }
+// Escuchar actualizaciones del lobby
+socket.on('lobby', data => {
+    updateLobby(data.players, data.host);
 });
 
-socket.on('end', d => {
-  running = false;
-  $('game').classList.add('hidden');
-  $('end').classList.remove('hidden');
-  $('endTitle').textContent = d.winner ? '¡Ganador!' : 'Empate';
-  $('endText').textContent = d.winner ? `${d.winner.name} (${d.winner.ch})` : 'Nadie sobrevivió';
+// Iniciar partida
+$('btnStart').onclick = () => {
+    socket.emit('start');
+};
+
+// Cuando el servidor dice que empiece el juego
+socket.on('begin', data => {
+    // Aquí es donde en la Fase 3 ocultaremos el lobby y mostraremos el mapa 3D
+    alert('¡La partida va a comenzar! El mapa de Konoha se está cargando...');
+    $('lobby-screen').style.display = 'none';
+    // scene.clear(); // Limpiamos la escena del lobby
 });
 
-socket.on('err', m => alert(m));
-$('btnStart').onclick = () => socket.emit('start');
-$('btnBack').onclick = () => location.reload();
-
-let joyId = null;
-function startInputs() {
-  const joy = $('joy'), knob = $('joyKnob');
-  const rect = () => joy.getBoundingClientRect();
-
-  function moveKnob(t) {
-    const r = rect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-    let dx = t.clientX - cx, dy = t.clientY - cy;
-    const max = r.width / 2 - 10, d = Math.hypot(dx, dy);
-    if (d > max) { dx = dx / d * max; dy = dy / d * max; }
-    knob.style.left = (50 + dx / r.width * 100) + '%';
-    knob.style.top = (50 + dy / r.height * 100) + '%';
-    socket.emit('move', { mx: dx / max, my: dy / max });
-  }
-
-  joy.addEventListener('touchstart', e => { e.preventDefault(); const t = e.changedTouches[0]; joyId = t.identifier; moveKnob(t); }, { passive: false });
-  joy.addEventListener('touchmove', e => { e.preventDefault(); for (const t of e.changedTouches) if (t.identifier === joyId) moveKnob(t); }, { passive: false });
-  const end = e => { for (const t of e.changedTouches) if (t.identifier === joyId) { joyId = null; knob.style.left = '50%'; knob.style.top = '50%'; socket.emit('move', { mx: 0, my: 0 }); } };
-  joy.addEventListener('touchend', end);
-  joy.addEventListener('touchcancel', end);
-
-  document.querySelectorAll('#btns button').forEach(b => {
-    b.addEventListener('touchstart', e => { e.preventDefault(); socket.emit('act', { n: +b.dataset.k }); }, { passive: false });
-  });
-}
-
-function loop(now) {
-  if (!running) return;
-  const dt = Math.min(0.1, (now - lastTime) / 1000);
-  lastTime = now;
-  draw();
-  requestAnimationFrame(loop);
-}
-
-function draw() {
-  const w = cv.width / devicePixelRatio, h = cv.height / devicePixelRatio;
-  ctx.clearRect(0, 0, w, h);
-  const scale = Math.min(w, h) / W;
-  const ox = (w - W * scale) / 2, oy = (h - W * scale) / 2;
-  ctx.save(); ctx.translate(ox, oy); ctx.scale(scale, scale);
-  ctx.fillStyle = '#1a3a1a'; ctx.fillRect(0, 0, W, W);
-  for (const t of trees) {
-    ctx.fillStyle = '#2d5a1e'; ctx.beginPath(); ctx.arc(t.x, t.y, t.r, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#5c3a1e'; ctx.beginPath(); ctx.arc(t.x, t.y, t.r * 0.3, 0, Math.PI * 2); ctx.fill();
-  }
-  ctx.save();
-  ctx.beginPath(); ctx.rect(0, 0, W, W); ctx.arc(C, C, zr, 0, Math.PI * 2, true);
-  ctx.fillStyle = 'rgba(200,0,0,0.25)'; ctx.fill('evenodd');
-  ctx.restore();
-  ctx.strokeStyle = '#e74c3c'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(C, C, zr, 0, Math.PI * 2); ctx.stroke();
-  if (!lastSnap) { ctx.restore(); return; }
-  for (const b of lastSnap.proj || []) { ctx.fillStyle = '#f39c12'; ctx.beginPath(); ctx.arc(b.x, b.y, 6, 0, Math.PI * 2); ctx.fill(); }
-  for (const p of lastSnap.players) {
-    if (!p.alive) continue;
-    ctx.fillStyle = p.ch === 'itachi' ? '#c0392b' : '#8e44ad';
-    ctx.beginPath(); ctx.arc(p.x, p.y, 16, 0, Math.PI * 2); ctx.fill();
-    if (p.stun > 0) { ctx.strokeStyle = '#f1c40f'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(p.x, p.y, 20, 0, Math.PI * 2); ctx.stroke(); }
-    ctx.fillStyle = p.id === myId ? '#2ecc71' : '#fff';
-    ctx.font = 'bold 14px system-ui'; ctx.textAlign = 'center';
-    ctx.fillText(p.name, p.x, p.y - 24);
-  }
-  ctx.restore();
-  }
+// Inicializar todo cuando la página cargue
+window.onload = () => {
+    init3D();
+};
