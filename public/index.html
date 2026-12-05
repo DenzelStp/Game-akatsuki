@@ -3,68 +3,66 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>Akatsuki 3D - Lobby</title>
-<!-- Importamos Three.js (Motor 3D) y Socket.io (Red) -->
+<title>Akatsuki 3D</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script src="/socket.io/socket.io.js"></script>
 <style>
-  * { margin:0; padding:0; box-sizing:border-box; font-family:'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
-  body { width:100vw; height:100vh; overflow:hidden; background:#000; color:#fff; user-select:none; }
+  * { margin:0; padding:0; box-sizing:border-box; font-family:'Segoe UI', sans-serif; user-select:none; -webkit-tap-highlight-color: transparent; }
+  body { width:100vw; height:100vh; overflow:hidden; background:#000; color:#fff; }
   
-  /* El lienzo 3D de fondo */
-  #canvas-lobby { position:absolute; top:0; left:0; width:100%; height:100%; z-index:1; }
-  
-  /* Capa de Interfaz (UI) */
-  #ui-layer { position:absolute; top:0; left:0; width:100%; height:100%; z-index:10; pointer-events:none; display:flex; flex-direction:column; justify-content:space-between; padding:15px; }
-  
-  /* Botones con pointer-events para que se puedan tocar */
-  button, input, select, .panel { pointer-events:auto; }
+  /* Lienzos 3D */
+  #canvas-lobby, #canvas-game { position:absolute; top:0; left:0; width:100%; height:100%; z-index:1; }
+  #canvas-game { display:none; }
 
-  /* Botones generales */
-  .btn { padding:12px 20px; border:none; border-radius:8px; font-weight:bold; font-size:16px; cursor:pointer; transition:0.2s; }
-  .btn-rojo { background:linear-gradient(135deg, #e74c3c, #c0392b); color:#fff; box-shadow:0 4px 15px rgba(231, 76, 60, 0.4); }
-  .btn-rojo:active { transform:scale(0.95); }
+  /* UI General (Menús) */
+  #menu-screen, #lobby-screen { position:absolute; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.85); z-index:20; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:15px; }
+  #lobby-screen { display:none; justify-content:space-between; padding:20px; background:transparent; pointer-events:none; }
+  
+  .btn { padding:12px 20px; border:none; border-radius:8px; font-weight:bold; font-size:16px; cursor:pointer; pointer-events:auto; transition: 0.2s; }
+  .btn-rojo { background:linear-gradient(135deg, #e74c3c, #c0392b); color:#fff; }
   .btn-azul { background:linear-gradient(135deg, #3498db, #2980b9); color:#fff; }
+  .btn:active { transform: scale(0.95); }
   
-  /* Pantalla de Inicio (Menú) */
-  #menu-screen { position:absolute; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.85); z-index:20; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:15px; }
-  #menu-screen h1 { color:#e74c3c; font-size:36px; text-shadow:0 0 15px #c0392b; margin-bottom:10px; }
-  #menu-screen input, #menu-screen select { width:250px; padding:12px; border-radius:8px; border:1px solid #555; background:#222; color:#fff; font-size:16px; text-align:center; }
+  input, select { padding:10px; border-radius:8px; border:1px solid #555; background:#222; color:#fff; font-size:16px; text-align:center; width:220px; }
+  .char-item { padding:10px; background:#333; border-radius:5px; cursor:pointer; border:2px solid transparent; margin-bottom:5px;}
+  .char-item.selected { border-color:#f1c40f; background:#444; }
 
-  /* Pantalla del Lobby */
-  #lobby-screen { position:absolute; top:0; left:0; width:100%; height:100%; display:none; flex-direction:column; justify-content:space-between; }
-  
-  /* Barra superior (Código de sala) */
-  .top-bar { display:flex; justify-content:space-between; align-items:center; background:rgba(0,0,0,0.6); padding:10px 15px; border-radius:10px; border:1px solid #444; }
-  .top-bar h2 { font-size:18px; color:#ecf0f1; }
-  .top-bar span { color:#f1c40f; letter-spacing:3px; font-size:20px; font-weight:bold; }
-
-  /* Zona inferior (Jugadores y botón Start) */
-  .bottom-bar { display:flex; justify-content:space-between; align-items:flex-end; }
-  .player-card { background:rgba(0,0,0,0.7); padding:10px; border-radius:10px; border-left:4px solid #e74c3c; }
-  .player-card p { font-size:14px; color:#bdc3c7; }
-  .player-card h3 { font-size:18px; color:#fff; }
-  
-  /* Botón INICIAR PARTIDA */
-  #btnStart { font-size:22px; padding:15px 40px; display:none; animation: pulso 2s infinite; }
-  @keyframes pulso { 0% { transform:scale(1); } 50% { transform:scale(1.05); } 100% { transform:scale(1); } }
-
-  /* Panel de selección de personaje (Oculto por defecto) */
-  #char-panel { position:absolute; right:-300px; top:0; width:280px; height:100%; background:rgba(20,20,20,0.95); border-left:2px solid #e74c3c; padding:20px; display:flex; flex-direction:column; gap:10px; transition:right 0.3s; z-index:30; overflow-y:auto; }
+  /* Panel de personajes (Lobby) */
+  #char-panel { position:absolute; right:-320px; top:0; width:300px; height:100%; background:rgba(20,20,20,0.95); border-left:2px solid #e74c3c; padding:20px; display:flex; flex-direction:column; transition:right 0.3s; z-index:30; overflow-y:auto; pointer-events:auto; }
   #char-panel.open { right:0; }
-  .char-item { display:flex; justify-content:space-between; align-items:center; padding:10px; background:#333; border-radius:5px; cursor:pointer; border:2px solid transparent; }
-  .char-item:hover { border-color:#e74c3c; }
-  .char-item.selected { background:#c0392b; border-color:#f1c40f; }
+
+  /* UI DEL JUEGO FPS */
+  #game-ui { position:absolute; top:0; left:0; width:100%; height:100%; z-index:10; display:none; pointer-events:none; }
+  
+  /* Mira */
+  #crosshair { position:absolute; top:50%; left:50%; width:20px; height:20px; transform:translate(-50%, -50%); border:2px solid rgba(255,255,255,0.8); border-radius:50%; }
+  
+  /* Barras */
+  #hud-bars { position:absolute; top:20px; left:20px; width:200px; }
+  .bar-bg { width:100%; height:15px; background:rgba(0,0,0,0.5); border:1px solid #555; margin-bottom:5px; border-radius:5px; overflow:hidden; }
+  .bar-fill { height:100%; width:100%; transition:width 0.2s; }
+  #hp-fill { background:#e74c3c; }
+  #ck-fill { background:#3498db; }
+  #ult-fill { background:#f1c40f; width:0%; }
+
+  /* Controles Táctiles */
+  #joystick-zone { position:absolute; bottom:30px; left:30px; width:130px; height:130px; background:rgba(255,255,255,0.1); border-radius:50%; pointer-events:auto; border:2px solid rgba(255,255,255,0.3); }
+  #joystick-knob { position:absolute; top:50%; left:50%; width:60px; height:60px; background:rgba(255,255,255,0.5); border-radius:50%; transform:translate(-50%, -50%); }
+  
+  #action-btns { position:absolute; bottom:30px; right:30px; display:grid; grid-template-columns:70px 70px; gap:10px; pointer-events:auto; }
+  .action-btn { width:70px; height:70px; border-radius:50%; background:rgba(192, 57, 43, 0.7); border:2px solid #fff; color:#fff; font-weight:bold; font-size:13px; display:flex; align-items:center; justify-content:center; }
+  .action-btn:active { background:#e74c3c; }
+  #btn-ult { background:rgba(241, 196, 15, 0.8); color:#000; }
 </style>
 </head>
 <body>
 
-<!-- El lienzo 3D donde se verán los personajes girando -->
 <canvas id="canvas-lobby"></canvas>
+<canvas id="canvas-game"></canvas>
 
-<!-- CAPA 1: Menú de entrada -->
+<!-- MENÚ PRINCIPAL -->
 <div id="menu-screen">
-  <h1>AKATSUKI 3D</h1>
+  <h1 style="color:#e74c3c; text-shadow:0 0 10px #c0392b;">AKATSUKI 3D</h1>
   <input id="input-name" placeholder="Tu Nombre" maxlength="12">
   <select id="select-char">
     <option value="itachi">Itachi</option>
@@ -79,48 +77,59 @@
     <option value="tobi">Tobi</option>
   </select>
   <button class="btn btn-rojo" id="btn-create">CREAR SALA</button>
-  <input id="input-code" placeholder="Código (Ej: ABCD)" maxlength="4" style="text-transform:uppercase;">
+  <input id="input-code" placeholder="Código" maxlength="4" style="text-transform:uppercase;">
   <button class="btn btn-azul" id="btn-join">UNIRSE</button>
-  <p id="error-msg" style="color:#e74c3c; font-size:14px; margin-top:10px;"></p>
+  <p id="error-msg" style="color:#e74c3c; font-size:14px;"></p>
 </div>
 
-<!-- CAPA 2: El Lobby 3D -->
+<!-- LOBBY -->
 <div id="lobby-screen">
-  <!-- Arriba: Código de sala -->
-  <div class="top-bar">
-    <h2>SALA: <span id="lbl-code">----</span></h2>
-    <button class="btn btn-azul" style="padding:5px 10px; font-size:12px;" onclick="navigator.clipboard.writeText(document.getElementById('lbl-code').innerText)">COPIAR</button>
+  <div style="text-align:center; background:rgba(0,0,0,0.8); padding:10px 20px; border-radius:10px; pointer-events:auto; border:1px solid #444;">
+    <h2>SALA: <span id="lbl-code" style="color:#f1c40f; letter-spacing:3px;">----</span></h2>
   </div>
-
-  <!-- Abajo: Info del jugador y botón de inicio -->
-  <div class="bottom-bar">
-    <div class="player-card">
-      <p>TÚ</p>
-      <h3 id="lbl-myname">Jugador</h3>
-      <p id="lbl-mychar">Itachi</p>
-      <button class="btn btn-azul" style="padding:5px 10px; font-size:12px; margin-top:5px;" id="btn-change-char">CAMBIAR</button>
+  <div style="display:flex; justify-content:space-between; width:100%; align-items:flex-end;">
+    <div style="background:rgba(0,0,0,0.8); padding:15px; border-radius:10px; pointer-events:auto; border-left:4px solid #e74c3c;">
+      <p>TÚ: <span id="lbl-myname" style="font-weight:bold; color:#2ecc71;">Jugador</span></p>
+      <p>Personaje: <span id="lbl-mychar" style="font-weight:bold;">Itachi</span></p>
+      <button class="btn btn-azul" style="padding:5px 10px; font-size:12px; margin-top:10px; width:100%;" id="btn-change-char">CAMBIAR</button>
     </div>
-    
-    <button class="btn btn-rojo" id="btnStart">INICIAR PARTIDA</button>
+    <button class="btn btn-rojo" id="btnStart" style="display:none; padding:20px 40px; font-size:20px; box-shadow:0 0 20px #e74c3c;">INICIAR PARTIDA</button>
   </div>
 </div>
 
-<!-- Panel lateral para cambiar de personaje -->
+<!-- PANEL DE PERSONAJES -->
 <div id="char-panel">
-  <h2 style="color:#e74c3c; text-align:center; margin-bottom:10px;">AKATSUKI</h2>
-  <div class="char-item" data-id="itachi"><span>Itachi</span> <b style="color:#e74c3c;">Rojo</b></div>
-  <div class="char-item" data-id="pain"><span>Pain</span> <b style="color:#9b59b6;">Morado</b></div>
-  <div class="char-item" data-id="kisame"><span>Kisame</span> <b style="color:#3498db;">Azul</b></div>
-  <div class="char-item" data-id="konan"><span>Konan</span> <b style="color:#1abc9c;">Cian</b></div>
-  <div class="char-item" data-id="deidara"><span>Deidara</span> <b style="color:#f1c40f;">Amarillo</b></div>
-  <div class="char-item" data-id="sasori"><span>Sasori</span> <b style="color:#e67e22;">Naranja</b></div>
-  <div class="char-item" data-id="hidan"><span>Hidan</span> <b style="color:#bdc3c7;">Blanco</b></div>
-  <div class="char-item" data-id="kakuzu"><span>Kakuzu</span> <b style="color:#2ecc71;">Verde</b></div>
-  <div class="char-item" data-id="zetsu"><span>Zetsu</span> <b style="color:#7f8c8d;">Gris</b></div>
-  <div class="char-item" data-id="tobi"><span>Tobi</span> <b style="color:#d35400;">Naranja Oscuro</b></div>
+  <h2 style="color:#e74c3c; text-align:center; margin-bottom:15px;">PERSONAJES</h2>
+  <div class="char-item" data-id="itachi"><span>Itachi</span></div>
+  <div class="char-item" data-id="pain"><span>Pain</span></div>
+  <div class="char-item" data-id="kisame"><span>Kisame</span></div>
+  <div class="char-item" data-id="konan"><span>Konan</span></div>
+  <div class="char-item" data-id="deidara"><span>Deidara</span></div>
+  <div class="char-item" data-id="sasori"><span>Sasori</span></div>
+  <div class="char-item" data-id="hidan"><span>Hidan</span></div>
+  <div class="char-item" data-id="kakuzu"><span>Kakuzu</span></div>
+  <div class="char-item" data-id="zetsu"><span>Zetsu</span></div>
+  <div class="char-item" data-id="tobi"><span>Tobi</span></div>
 </div>
 
-<!-- Llamamos al archivo JS que hará la magia 3D -->
+<!-- UI DEL JUEGO FPS -->
+<div id="game-ui">
+  <div id="crosshair"></div>
+  <div id="hud-bars">
+    <div class="bar-bg"><div id="hp-fill" class="bar-fill"></div></div>
+    <div class="bar-bg"><div id="ck-fill" class="bar-fill"></div></div>
+    <div class="bar-bg"><div id="ult-fill" class="bar-fill"></div></div>
+  </div>
+  <div id="joystick-zone"><div id="joystick-knob"></div></div>
+  <div id="action-btns">
+    <button class="action-btn" id="btn-m1">ATACAR</button>
+    <button class="action-btn" id="btn-h1">HAB 1</button>
+    <button class="action-btn" id="btn-h2">HAB 2</button>
+    <button class="action-btn" id="btn-ult">ÚLTI</button>
+  </div>
+</div>
+
+<script src="mapa.js"></script>
 <script src="client.js"></script>
 </body>
-                              </html>
+                                                              </html>
