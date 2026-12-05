@@ -11,7 +11,7 @@ const io = new Server(srv, { cors: { origin: '*' } });
 app.use(express.static(path.join(__dirname, 'public')));
 
 const rooms = {};
-const TICK = 1000 / 20;
+const TICK = 1000 / 20; // 20 ticks por segundo
 
 function code4() {
   const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -20,22 +20,30 @@ function code4() {
   return rooms[c] ? code4() : c;
 }
 
+// Bucle del servidor para la partida
 function startLoop(code) {
   const room = rooms[code];
   if (room.loop) return;
+  
   room.loop = setInterval(() => {
     if (!rooms[code]) return clearInterval(room.loop);
     if (room.state !== 'playing') return;
-    G.step(room, TICK / 1000);
+
+    G.step(room, TICK / 1000); // Ejecutar física 3D
+
+    // Enviar estado actualizado (snapshot) a todos los clientes
     io.to(code).emit('snap', {
       t: room.t,
-      zr: room.zr,
       players: Object.values(room.players).map(p => ({
-        id: p.id, name: p.name, ch: p.ch, x: p.x, y: p.y,
-        hp: p.hp, chakra: p.chakra, cd: p.cd, stun: p.stun, alive: p.alive
-      })),
-      proj: room.proj
+        id: p.id, name: p.name, ch: p.ch, 
+        x: p.x, y: p.y, z: p.z, 
+        yaw: p.yaw, pitch: p.pitch,
+        hp: p.hp, chakra: p.chakra, ultCharge: p.ultCharge,
+        cd: p.cd, stun: p.stun, alive: p.alive
+      }))
     });
+
+    // Detectar ganador
     const alive = Object.values(room.players).filter(p => p.alive);
     if (alive.length <= 1 && room.state === 'playing') {
       room.state = 'ended';
@@ -46,12 +54,10 @@ function startLoop(code) {
 }
 
 io.on('connection', socket => {
+  // Lógica de creación y unión a sala (igual que antes)
   socket.on('create', ({ name, ch }, cb) => {
     const code = code4();
-    rooms[code] = {
-      code, host: socket.id, state: 'lobby',
-      players: {}, trees: G.makeTrees(), zr: 480, t: 0, proj: [], loop: null
-    };
+    rooms[code] = { code, host: socket.id, state: 'lobby', players: {}, t: 0, loop: null };
     socket.join(code);
     rooms[code].players[socket.id] = G.newPlayer(socket.id, name || 'Jugador', ch || 'itachi');
     socket.data.code = code;
@@ -64,7 +70,8 @@ io.on('connection', socket => {
     const room = rooms[code];
     if (!room) return cb({ ok: false, err: 'Sala no existe' });
     if (room.state !== 'lobby') return cb({ ok: false, err: 'Partida ya iniciada' });
-    if (Object.keys(room.players).length >= 4) return cb({ ok: false, err: 'Sala llena (máx 4)' });
+    if (Object.keys(room.players).length >= 10) return cb({ ok: false, err: 'Sala llena (máx 10)' }); // Subido a 10
+    
     socket.join(code);
     room.players[socket.id] = G.newPlayer(socket.id, name || 'Jugador', ch || 'pain');
     socket.data.code = code;
@@ -77,21 +84,33 @@ io.on('connection', socket => {
     if (!room || room.host !== socket.id) return;
     if (Object.keys(room.players).length < 2) return socket.emit('err', 'Faltan jugadores');
     G.spawn(room.players);
-    room.t = 0; room.zr = 480; room.proj = []; room.state = 'playing';
-    io.to(code).emit('begin', { trees: room.trees, W: 1000, C: 500 });
+    room.t = 0; room.state = 'playing';
+    io.to(code).emit('begin', { map: 'konoha' }); // Indicamos que empiece el juego 3D
     startLoop(code);
   });
 
-  socket.on('move', ({ mx, my }) => {
-    const room = rooms[socket.data.code]; if (!room) return;
-    const p = room.players[socket.id]; if (!p) return;
-    p.mx = Math.max(-1, Math.min(1, +mx || 0));
-    p.my = Math.max(-1, Math.min(1, +my || 0));
+  // Recibir movimiento 3D desde el cliente (Joystick)
+  socket.on('move', ({ vx, vz, yaw, pitch, jump }) => {
+    const room = rooms[socket.data.code]; if (!room || room.state !== 'playing') return;
+    const p = room.players[socket.id]; if (!p || !p.alive) return;
+    
+    // Validar matemáticamente que la velocidad no sea un hack
+    const sp = G.CH[p.ch].sp;
+    p.vx = Math.max(-sp, Math.min(sp, vx || 0));
+    p.vz = Math.max(-sp, Math.min(sp, vz || 0));
+    p.yaw = yaw || 0;
+    p.pitch = pitch || 0;
+
+    // Salto
+    if (jump && p.y <= 2.1) {
+      p.vy = 10; // Fuerza de salto
+    }
   });
 
+  // Recibir acción (M1, H1, H2, Ulti)
   socket.on('act', ({ n }) => {
     const room = rooms[socket.data.code]; if (!room || room.state !== 'playing') return;
-    G.act(room, room.players[socket.id], n | 0);
+    G.act(room, room.players[socket.id], n);
   });
 
   socket.on('disconnect', () => {
@@ -104,4 +123,4 @@ io.on('connection', socket => {
 });
 
 const PORT = process.env.PORT || 3000;
-srv.listen(PORT, () => console.log('Akatsuki BR en puerto ' + PORT));
+srv.listen(PORT, () => console.log('Akatsuki 3D Server en puerto ' + PORT));
