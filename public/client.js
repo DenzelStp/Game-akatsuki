@@ -58,7 +58,6 @@ function animateLobby() {
 }
 
 function updateLobbyView(players, hostId) {
-    // Limpiar modelos viejos
     for (const id in lobbyModels) sceneLobby.remove(lobbyModels[id]);
     lobbyModels = {};
 
@@ -97,34 +96,29 @@ function startGameClient() {
     $('canvas-game').style.display = 'block';
     $('game-ui').style.display = 'block';
 
-    // Re-crear renderizador para el canvas del juego
-    renderer = new THREE.WebGLRenderer({ canvas: $('canvas-game'), antialias: false }); // Antialias off para A02s
+    renderer = new THREE.WebGLRenderer({ canvas: $('canvas-game'), antialias: false });
     renderer.setSize(window.innerWidth, window.innerHeight);
-    renderer.setPixelRatio(1); // Forzar 1 para máximo rendimiento en celular
+    renderer.setPixelRatio(1); // Rendimiento para A02s
 
     sceneGame = new THREE.Scene();
     sceneGame.background = new THREE.Color(0x87ceeb);
     sceneGame.fog = new THREE.Fog(0x87ceeb, 20, 100);
 
     cameraGame = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 500);
-    cameraGame.rotation.order = 'YXZ'; // Crucial para no tener bug de rotación
-    cameraGame.position.set(0, 2, 0); // Altura de los ojos
+    cameraGame.rotation.order = 'YXZ';
+    cameraGame.position.set(0, 2, 0);
 
-    // Luces
     sceneGame.add(new THREE.AmbientLight(0xffffff, 0.7));
     const dirLight = new THREE.DirectionalLight(0xffffff, 0.5);
     dirLight.position.set(10, 20, 10);
     sceneGame.add(dirLight);
 
-    // Cargar mapa
     colliders = crearMapaKonoha(sceneGame);
 
-    // Iniciar controles
     setupJoystick();
     setupCameraTouch();
     setupActionButtons();
 
-    // Bucle del juego
     lastTime = performance.now();
     animateGame();
 }
@@ -138,7 +132,6 @@ function animateGame() {
     const dt = Math.min(0.1, (now - lastTime) / 1000);
     lastTime = now;
 
-    // Matemáticas de movimiento
     const speed = 10;
     const moveDir = new THREE.Vector3();
     if (keys.w) moveDir.z -= 1;
@@ -147,16 +140,13 @@ function animateGame() {
     if (keys.d) moveDir.x += 1;
     moveDir.normalize();
 
-    // Rotar dirección según hacia donde mira el jugador
     moveDir.applyAxisAngle(new THREE.Vector3(0, 1, 0), playerYaw);
     
-    // Nueva posición
     const newPos = cameraGame.position.clone();
     newPos.x += moveDir.x * speed * dt;
     newPos.z += moveDir.z * speed * dt;
-    newPos.y = 2; // Altura fija (sin salto por ahora para evitar bugs)
+    newPos.y = 2;
 
-    // Colisiones (Box3)
     const playerBox = new THREE.Box3().setFromCenterAndSize(newPos, new THREE.Vector3(1, 2, 1));
     let collision = false;
     for (let i = 0; i < colliders.length; i++) {
@@ -164,11 +154,9 @@ function animateGame() {
     }
     if (!collision) cameraGame.position.copy(newPos);
 
-    // Rotación
     cameraGame.rotation.y = playerYaw;
     cameraGame.rotation.x = playerPitch;
 
-    // Enviar al servidor
     if (now % 50 < 16) {
         socket.emit('move', { vx: moveDir.x * speed, vz: moveDir.z * speed, yaw: playerYaw, pitch: playerPitch });
     }
@@ -180,7 +168,6 @@ function animateGame() {
 function setupJoystick() {
     const zone = $('joystick-zone'), knob = $('joystick-knob');
     let joyId = null;
-
     zone.addEventListener('touchstart', e => { e.preventDefault(); joyId = e.changedTouches[0].identifier; }, { passive: false });
     zone.addEventListener('touchmove', e => {
         e.preventDefault();
@@ -192,7 +179,6 @@ function setupJoystick() {
                 const max = rect.width / 2 - 10;
                 const d = Math.hypot(dx, dy);
                 if (d > max) { dx = dx / d * max; dy = dy / d * max; }
-                
                 knob.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
                 keys.w = dy < -15; keys.s = dy > 15; keys.a = dx < -15; keys.d = dx > 15;
             }
@@ -271,6 +257,35 @@ socket.on('snap', data => {
         $('hp-fill').style.width = Math.max(0, (me.hp / 100) * 100) + '%';
         $('ck-fill').style.width = Math.max(0, me.chakra) + '%';
         $('ult-fill').style.width = Math.max(0, me.ultCharge) + '%';
+    }
+});
+
+// --- LÓGICA DEL BOTÓN PANTALLA COMPLETA Y ROTACIÓN ---
+$('btn-fullscreen').addEventListener('click', async () => {
+    const elem = document.documentElement; // Toda la página
+
+    try {
+        // 1. Pedir Pantalla Completa
+        if (elem.requestFullscreen) {
+            await elem.requestFullscreen();
+        } else if (elem.webkitRequestFullscreen) { /* Safari/iOS */
+            await elem.webkitRequestFullscreen();
+        } else if (elem.msRequestFullscreen) { /* IE/Edge */
+            await elem.msRequestFullscreen();
+        }
+
+        // 2. Intentar forzar el giro horizontal (Landscape)
+        // Nota: El bloqueo de orientación SOLO funciona si ya estamos en pantalla completa
+        if (screen.orientation && screen.orientation.lock) {
+            await screen.orientation.lock('landscape');
+        }
+        
+        // Ocultar el botón después de activarlo para que no estorbe
+        $('btn-fullscreen').style.display = 'none';
+
+    } catch (err) {
+        console.log("Error al intentar pantalla completa/rotación: ", err);
+        alert("Tu navegador no soporta el giro automático, por favor gira el teléfono manualmente.");
     }
 });
 
