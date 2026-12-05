@@ -54,7 +54,7 @@ function startLoop(code) {
 }
 
 io.on('connection', socket => {
-  // Lógica de creación y unión a sala (igual que antes)
+  // Lógica de creación y unión a sala
   socket.on('create', ({ name, ch }, cb) => {
     const code = code4();
     rooms[code] = { code, host: socket.id, state: 'lobby', players: {}, t: 0, loop: null };
@@ -70,29 +70,49 @@ io.on('connection', socket => {
     const room = rooms[code];
     if (!room) return cb({ ok: false, err: 'Sala no existe' });
     if (room.state !== 'lobby') return cb({ ok: false, err: 'Partida ya iniciada' });
-    if (Object.keys(room.players).length >= 10) return cb({ ok: false, err: 'Sala llena (máx 10)' }); // Subido a 10
+    if (Object.keys(room.players).length >= 10) return cb({ ok: false, err: 'Sala llena (máx 10)' }); 
     
     socket.join(code);
     room.players[socket.id] = G.newPlayer(socket.id, name || 'Jugador', ch || 'pain');
     socket.data.code = code;
     cb({ ok: true, code, players: Object.values(room.players).map(q => ({ id: q.id, name: q.name, ch: q.ch })), host: room.host === socket.id });
-    io.to(code).emit('lobby', { players: Object.values(room.players).map(q => ({ id: q.id, name: q.name, ch: q.ch })), host: room.host });
+    io.to(room.code).emit('lobby', { players: Object.values(room.players).map(q => ({ id: q.id, name: q.name, ch: q.ch })), host: room.host });
+  });
+
+  // NUEVO: Evento para cambiar de personaje en el lobby
+  socket.on('changeChar', ({ ch }) => {
+    const room = rooms[socket.data.code]; 
+    if (!room || room.state !== 'lobby') return;
+    const p = room.players[socket.id]; 
+    if (!p) return;
+    
+    p.ch = ch;
+    // Avisar a todos los de la sala del cambio
+    io.to(room.code).emit('lobby', { 
+      players: Object.values(room.players).map(q => ({ id: q.id, name: q.name, ch: q.ch })), 
+      host: room.host 
+    });
   });
 
   socket.on('start', () => {
-    const code = socket.data.code; const room = rooms[code];
+    const code = socket.data.code; 
+    const room = rooms[code];
     if (!room || room.host !== socket.id) return;
     if (Object.keys(room.players).length < 2) return socket.emit('err', 'Faltan jugadores');
+    
     G.spawn(room.players);
-    room.t = 0; room.state = 'playing';
-    io.to(code).emit('begin', { map: 'konoha' }); // Indicamos que empiece el juego 3D
+    room.t = 0; 
+    room.state = 'playing';
+    io.to(code).emit('begin', { map: 'konoha' }); 
     startLoop(code);
   });
 
   // Recibir movimiento 3D desde el cliente (Joystick)
   socket.on('move', ({ vx, vz, yaw, pitch, jump }) => {
-    const room = rooms[socket.data.code]; if (!room || room.state !== 'playing') return;
-    const p = room.players[socket.id]; if (!p || !p.alive) return;
+    const room = rooms[socket.data.code]; 
+    if (!room || room.state !== 'playing') return;
+    const p = room.players[socket.id]; 
+    if (!p || !p.alive) return;
     
     // Validar matemáticamente que la velocidad no sea un hack
     const sp = G.CH[p.ch].sp;
@@ -109,14 +129,22 @@ io.on('connection', socket => {
 
   // Recibir acción (M1, H1, H2, Ulti)
   socket.on('act', ({ n }) => {
-    const room = rooms[socket.data.code]; if (!room || room.state !== 'playing') return;
+    const room = rooms[socket.data.code]; 
+    if (!room || room.state !== 'playing') return;
     G.act(room, room.players[socket.id], n);
   });
 
   socket.on('disconnect', () => {
-    const code = socket.data.code; const room = rooms[code]; if (!room) return;
+    const code = socket.data.code; 
+    const room = rooms[code]; 
+    if (!room) return;
+    
     delete room.players[socket.id];
-    if (Object.keys(room.players).length === 0) { clearInterval(room.loop); delete rooms[code]; return; }
+    if (Object.keys(room.players).length === 0) { 
+      clearInterval(room.loop); 
+      delete rooms[code]; 
+      return; 
+    }
     if (room.host === socket.id) room.host = Object.keys(room.players)[0];
     io.to(code).emit('lobby', { players: Object.values(room.players).map(q => ({ id: q.id, name: q.name, ch: q.ch })), host: room.host });
   });
