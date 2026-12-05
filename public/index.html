@@ -14,6 +14,15 @@
   #canvas-lobby, #canvas-game { position:absolute; top:0; left:0; width:100%; height:100%; z-index:1; }
   #canvas-game { display:none; }
 
+  /* BOTÓN DE PANTALLA COMPLETA */
+  #btn-fullscreen {
+    position: absolute; top: 15px; right: 15px; z-index: 9999;
+    background: rgba(0,0,0,0.6); border: 2px solid #fff; color: #fff;
+    padding: 8px 12px; border-radius: 8px; font-weight: bold; font-size: 14px;
+    cursor: pointer; pointer-events: auto;
+  }
+  #btn-fullscreen:active { background: #e74c3c; }
+
   /* UI General (Menús) */
   #menu-screen, #lobby-screen { position:absolute; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.85); z-index:20; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:15px; }
   #lobby-screen { display:none; justify-content:space-between; padding:20px; background:transparent; pointer-events:none; }
@@ -33,8 +42,6 @@
 
   /* UI DEL JUEGO FPS */
   #game-ui { position:absolute; top:0; left:0; width:100%; height:100%; z-index:10; display:none; pointer-events:none; }
-  
-  /* Mira */
   #crosshair { position:absolute; top:50%; left:50%; width:20px; height:20px; transform:translate(-50%, -50%); border:2px solid rgba(255,255,255,0.8); border-radius:50%; }
   
   /* Barras */
@@ -56,6 +63,9 @@
 </style>
 </head>
 <body>
+
+<!-- BOTÓN DE PANTALLA COMPLETA -->
+<button id="btn-fullscreen">⛶ PANTALLA COMPLETA</button>
 
 <canvas id="canvas-lobby"></canvas>
 <canvas id="canvas-game"></canvas>
