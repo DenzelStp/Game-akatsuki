@@ -1,8 +1,6 @@
-// client.js - Lógica completa del cliente (Lobby + FPS)
 const socket = io();
 const $ = id => document.getElementById(id);
 
-// --- VARIABLES GLOBALES ---
 let renderer, sceneLobby, cameraLobby;
 let sceneGame, cameraGame;
 let lobbyModels = {};
@@ -10,16 +8,24 @@ let colliders = [];
 let isPlaying = false;
 let myChar = 'itachi';
 
-// Variables de FPS
 let playerYaw = 0, playerPitch = 0;
 let keys = { w:false, a:false, s:false, d:false };
+
+// --- Red / predicción ---
+let mySpeed = 7;          // la fija el servidor según tu personaje
+let serverMe = null;      // tu último estado según el servidor
+let idleTime = 0;         // segundos sin moverte (para corregir suavemente)
+let inputDx = 0, inputDz = 0;
+let inputTimer = null;
+const _moveDir = new THREE.Vector3();
+const _up = new THREE.Vector3(0, 1, 0);
+
 const CHAR_COLORS = {
     itachi: 0xe74c3c, pain: 0x9b59b6, kisame: 0x3498db, konan: 0x1abc9c,
     deidara: 0xf1c40f, sasori: 0xe67e22, hidan: 0xbdc3c7, kakuzu: 0x2ecc71,
     zetsu: 0x7f8c8d, tobi: 0xd35400
 };
 
-// --- INICIALIZACIÓN DEL LOBBY 3D ---
 function initLobby3D() {
     const canvas = $('canvas-lobby');
     renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true });
@@ -28,16 +34,14 @@ function initLobby3D() {
 
     sceneLobby = new THREE.Scene();
     sceneLobby.fog = new THREE.FogExp2(0x000000, 0.05);
-    
+
     cameraLobby = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
     cameraLobby.position.set(0, 8, 14);
-    
-    // Luces
+
     sceneLobby.add(new THREE.AmbientLight(0xffffff, 0.6));
     const spot = new THREE.SpotLight(0xe74c3c, 2); spot.position.set(0, 15, 0); sceneLobby.add(spot);
     const spot2 = new THREE.SpotLight(0x3498db, 2); spot2.position.set(10, 5, 10); sceneLobby.add(spot2);
 
-    // Plataforma
     const platform = new THREE.Mesh(new THREE.CylinderGeometry(7.5, 8, 0.5, 32), new THREE.MeshStandardMaterial({ color: 0x222222 }));
     platform.position.y = -0.25;
     sceneLobby.add(platform);
@@ -86,19 +90,22 @@ function updateLobbyView(players, hostId) {
     $('btnStart').style.display = (hostId === socket.id) ? 'block' : 'none';
 }
 
-// --- INICIALIZACIÓN DEL JUEGO FPS 3D ---
-function startGameClient() {
+function startGameClient(d) {
+    if (isPlaying) return;           // evita arrancar dos veces
     isPlaying = true;
     $('lobby-screen').style.display = 'none';
     $('char-panel').classList.remove('open');
     $('canvas-lobby').style.display = 'none';
-    
     $('canvas-game').style.display = 'block';
     $('game-ui').style.display = 'block';
 
+    // libera el contexto WebGL del lobby antes de crear el del juego
+    renderer.dispose();
+    renderer.forceContextLoss();
+
     renderer = new THREE.WebGLRenderer({ canvas: $('canvas-game'), antialias: false });
     renderer.setSize(window.innerWidth, window.innerHeight);
-    renderer.setPixelRatio(1); // Rendimiento para A02s
+    renderer.setPixelRatio(1);
 
     sceneGame = new THREE.Scene();
     sceneGame.background = new THREE.Color(0x87ceeb);
@@ -106,18 +113,31 @@ function startGameClient() {
 
     cameraGame = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 500);
     cameraGame.rotation.order = 'YXZ';
-    cameraGame.position.set(0, 2, 0);
+
+    // posición, dirección y velocidad que decide el servidor
+    mySpeed = d.sp;
+    serverMe = null;
+    idleTime = 0;
+    playerYaw = d.yaw;
+    playerPitch = 0;
+    cameraGame.position.set(d.x, 2, d.z);
 
     sceneGame.add(new THREE.AmbientLight(0xffffff, 0.7));
     const dirLight = new THREE.DirectionalLight(0xffffff, 0.5);
     dirLight.position.set(10, 20, 10);
     sceneGame.add(dirLight);
 
-    colliders = crearMapaKonoha(sceneGame);
+    // mismo mapa que el servidor (misma semilla)
+    colliders = crearMapaKonoha(sceneGame, d.seed);
 
     setupJoystick();
     setupCameraTouch();
     setupActionButtons();
+
+    // entrada al servidor a ritmo fijo (20 veces por segundo)
+    inputTimer = setInterval(() => {
+        socket.emit('move', { dx: inputDx, dz: inputDz, yaw: playerYaw, pitch: playerPitch });
+    }, 50);
 
     lastTime = performance.now();
     animateGame();
@@ -132,39 +152,54 @@ function animateGame() {
     const dt = Math.min(0.1, (now - lastTime) / 1000);
     lastTime = now;
 
-    const speed = 10;
-    const moveDir = new THREE.Vector3();
-    if (keys.w) moveDir.z -= 1;
-    if (keys.s) moveDir.z += 1;
-    if (keys.a) moveDir.x -= 1;
-    if (keys.d) moveDir.x += 1;
-    moveDir.normalize();
+    const dead = serverMe && !serverMe.alive;
 
-    moveDir.applyAxisAngle(new THREE.Vector3(0, 1, 0), playerYaw);
-    
-    const newPos = cameraGame.position.clone();
-    newPos.x += moveDir.x * speed * dt;
-    newPos.z += moveDir.z * speed * dt;
-    newPos.y = 2;
-
-    const playerBox = new THREE.Box3().setFromCenterAndSize(newPos, new THREE.Vector3(1, 2, 1));
-    let collision = false;
-    for (let i = 0; i < colliders.length; i++) {
-        if (playerBox.intersectsBox(colliders[i])) { collision = true; break; }
+    // dirección de movimiento en coordenadas del mundo (longitud 0 o 1)
+    _moveDir.set(0, 0, 0);
+    if (!dead) {
+        if (keys.w) _moveDir.z -= 1;
+        if (keys.s) _moveDir.z += 1;
+        if (keys.a) _moveDir.x -= 1;
+        if (keys.d) _moveDir.x += 1;
+        _moveDir.normalize();
+        _moveDir.applyAxisAngle(_up, playerYaw);
     }
-    if (!collision) cameraGame.position.copy(newPos);
+    inputDx = _moveDir.x;
+    inputDz = _moveDir.z;
+    const moving = _moveDir.lengthSq() > 0;
+
+    // predicción local: misma función de movimiento que el servidor
+    const pos = cameraGame.position;
+    if (moving) {
+        const r = MapData.slide(colliders, pos.x, pos.z, _moveDir.x * mySpeed * dt, _moveDir.z * mySpeed * dt);
+        pos.x = r.x;
+        pos.z = r.z;
+        idleTime = 0;
+    } else {
+        idleTime += dt;
+    }
+    pos.y = 2;
+
+    // reconciliación con el servidor
+    if (serverMe) {
+        const ex = serverMe.x - pos.x, ez = serverMe.z - pos.z;
+        const err = Math.hypot(ex, ez);
+        if (err > 6) {
+            // desincronización grave: obedece al servidor
+            pos.x = serverMe.x; pos.z = serverMe.z;
+        } else if (idleTime > 0.4 && err > 0.01) {
+            // quieto: acércate suavemente a la posición del servidor
+            const k = Math.min(1, dt * 8);
+            pos.x += ex * k; pos.z += ez * k;
+        }
+    }
 
     cameraGame.rotation.y = playerYaw;
     cameraGame.rotation.x = playerPitch;
 
-    if (now % 50 < 16) {
-        socket.emit('move', { vx: moveDir.x * speed, vz: moveDir.z * speed, yaw: playerYaw, pitch: playerPitch });
-    }
-
     renderer.render(sceneGame, cameraGame);
 }
 
-// --- CONTROLES TÁCTILES ---
 function setupJoystick() {
     const zone = $('joystick-zone'), knob = $('joystick-knob');
     let joyId = null;
@@ -216,7 +251,6 @@ function setupActionButtons() {
     $('btn-ult').ontouchstart = (e) => { e.preventDefault(); socket.emit('act', { n: 3 }); };
 }
 
-// --- RED Y UI (LOBBY) ---
 let currentRoomCode = '';
 $('btn-create').onclick = () => {
     socket.emit('create', { name: $('input-name').value || 'Jugador', ch: $('select-char').value }, res => {
@@ -240,52 +274,46 @@ document.querySelectorAll('.char-item').forEach(item => {
         document.querySelectorAll('.char-item').forEach(i => i.classList.remove('selected'));
         item.classList.add('selected');
         myChar = item.dataset.id;
-        socket.emit('changeChar', { ch: myChar }); 
-        $('char-panel').classList.remove('open'); 
+        socket.emit('changeChar', { ch: myChar });
+        $('char-panel').classList.remove('open');
     };
 });
 $('btnStart').onclick = () => socket.emit('start');
 
 socket.on('lobby', data => updateLobbyView(data.players, data.host));
-socket.on('begin', data => startGameClient());
+socket.on('begin', data => startGameClient(data));
 socket.on('err', msg => alert("Servidor: " + msg));
 
 socket.on('snap', data => {
     if (!isPlaying) return;
     const me = data.players.find(p => p.id === socket.id);
     if (me) {
+        serverMe = me;
         $('hp-fill').style.width = Math.max(0, (me.hp / 100) * 100) + '%';
         $('ck-fill').style.width = Math.max(0, me.chakra) + '%';
         $('ult-fill').style.width = Math.max(0, me.ultCharge) + '%';
     }
 });
 
-// --- LÓGICA DEL BOTÓN PANTALLA COMPLETA Y ROTACIÓN ---
+// Ajusta renderer y cámara al cambiar el tamaño (rotar, pantalla completa)
+window.addEventListener('resize', () => {
+    const w = window.innerWidth, h = window.innerHeight;
+    if (renderer) renderer.setSize(w, h);
+    const cam = isPlaying ? cameraGame : cameraLobby;
+    if (cam) { cam.aspect = w / h; cam.updateProjectionMatrix(); }
+});
+
 $('btn-fullscreen').addEventListener('click', async () => {
-    const elem = document.documentElement; // Toda la página
-
+    const elem = document.documentElement;
     try {
-        // 1. Pedir Pantalla Completa
-        if (elem.requestFullscreen) {
-            await elem.requestFullscreen();
-        } else if (elem.webkitRequestFullscreen) { /* Safari/iOS */
-            await elem.webkitRequestFullscreen();
-        } else if (elem.msRequestFullscreen) { /* IE/Edge */
-            await elem.msRequestFullscreen();
-        }
+        if (elem.requestFullscreen) await elem.requestFullscreen();
+        else if (elem.webkitRequestFullscreen) await elem.webkitRequestFullscreen();
 
-        // 2. Intentar forzar el giro horizontal (Landscape)
-        // Nota: El bloqueo de orientación SOLO funciona si ya estamos en pantalla completa
-        if (screen.orientation && screen.orientation.lock) {
-            await screen.orientation.lock('landscape');
-        }
-        
-        // Ocultar el botón después de activarlo para que no estorbe
+        if (screen.orientation && screen.orientation.lock) await screen.orientation.lock('landscape');
+
         $('btn-fullscreen').style.display = 'none';
-
     } catch (err) {
-        console.log("Error al intentar pantalla completa/rotación: ", err);
-        alert("Tu navegador no soporta el giro automático, por favor gira el teléfono manualmente.");
+        console.log("Error fullscreen: ", err);
     }
 });
 
