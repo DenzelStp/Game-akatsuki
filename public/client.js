@@ -1,31 +1,34 @@
 const socket = io();
 const $ = id => document.getElementById(id);
+const rs = () => Math.random() * 2 - 1;
 
 let renderer, sceneLobby, cameraLobby;
-let sceneGame, cameraGame;
+let sceneGame, cameraGame, mapObj = null;
 let lobbyModels = {};
 let colliders = [];
 let isPlaying = false;
 let myChar = 'itachi';
+let myId = null;
 
 let playerYaw = 0, playerPitch = 0;
-let keys = { w:false, a:false, s:false, d:false };
+let keys = { w: false, a: false, s: false, d: false };
 
 // --- Red / predicción ---
-let mySpeed = 7;          // la fija el servidor según tu personaje
-let serverMe = null;      // tu último estado según el servidor
-let idleTime = 0;         // segundos sin moverte (para corregir suavemente)
-let inputDx = 0, inputDz = 0;
-let inputTimer = null;
+let mySpeed = 7, myAbil = null;
+let serverMe = null, idleTime = 0;
+let inputDx = 0, inputDz = 0, inputTimer = null;
 const _moveDir = new THREE.Vector3();
 const _up = new THREE.Vector3(0, 1, 0);
+const _proj = new THREE.Vector3();
 
-const CHAR_COLORS = {
-    itachi: 0xe74c3c, pain: 0x9b59b6, kisame: 0x3498db, konan: 0x1abc9c,
-    deidara: 0xf1c40f, sasori: 0xe67e22, hidan: 0xbdc3c7, kakuzu: 0x2ecc71,
-    zetsu: 0x7f8c8d, tobi: 0xd35400
-};
+const remotes = {};                // id -> { c, plate, x, z, yaw, srv, ghost }
+const names = {};                  // id -> nombre (para el feed de eliminaciones)
+let vm = null;                     // brazos en primera persona
+let lastTime = performance.now();
+let gameTime = 0;
+let currentRoomCode = '';
 
+/* ================= LOBBY 3D ================= */
 function initLobby3D() {
     const canvas = $('canvas-lobby');
     renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true });
@@ -34,107 +37,89 @@ function initLobby3D() {
 
     sceneLobby = new THREE.Scene();
     sceneLobby.fog = new THREE.FogExp2(0x000000, 0.05);
-
     cameraLobby = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
     cameraLobby.position.set(0, 8, 14);
 
-    sceneLobby.add(new THREE.AmbientLight(0xffffff, 0.6));
+    sceneLobby.add(new THREE.AmbientLight(0xffffff, 0.7));
     const spot = new THREE.SpotLight(0xe74c3c, 2); spot.position.set(0, 15, 0); sceneLobby.add(spot);
     const spot2 = new THREE.SpotLight(0x3498db, 2); spot2.position.set(10, 5, 10); sceneLobby.add(spot2);
-
     const platform = new THREE.Mesh(new THREE.CylinderGeometry(7.5, 8, 0.5, 32), new THREE.MeshStandardMaterial({ color: 0x222222 }));
-    platform.position.y = -0.25;
-    sceneLobby.add(platform);
+    platform.position.y = -0.25; sceneLobby.add(platform);
 
+    lastTime = performance.now();
     animateLobby();
 }
 
 function animateLobby() {
     if (isPlaying) return;
     requestAnimationFrame(animateLobby);
+    const now = performance.now();
+    const dt = Math.min(0.1, (now - lastTime) / 1000); lastTime = now;
     const time = Date.now() * 0.0005;
-    cameraLobby.position.x = Math.sin(time) * 14;
-    cameraLobby.position.z = Math.cos(time) * 14;
-    cameraLobby.position.y = 6 + Math.sin(time * 2) * 1;
+    cameraLobby.position.set(Math.sin(time) * 14, 6 + Math.sin(time * 2), Math.cos(time) * 14);
     cameraLobby.lookAt(0, 1, 0);
-    for (const id in lobbyModels) lobbyModels[id].rotation.y += 0.005;
+    for (const id in lobbyModels) { Characters.animate(lobbyModels[id], dt, { speed: 0, pitch: 0 }); }
     renderer.render(sceneLobby, cameraLobby);
 }
 
 function updateLobbyView(players, hostId) {
-    for (const id in lobbyModels) sceneLobby.remove(lobbyModels[id]);
+    for (const id in lobbyModels) { sceneLobby.remove(lobbyModels[id].root); lobbyModels[id].mats.forEach(m => m.dispose()); }
     lobbyModels = {};
-
     players.forEach((p, i) => {
         const angle = (i / 10) * Math.PI * 2;
-        const x = Math.cos(angle) * 6;
-        const z = Math.sin(angle) * 6;
-
-        const group = new THREE.Group();
-        group.position.set(x, 0, z);
-        group.rotation.y = angle + Math.PI;
-
-        const body = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.4, 1.2, 8), new THREE.MeshStandardMaterial({ color: CHAR_COLORS[p.ch] || 0xffffff }));
-        body.position.y = 0.8; group.add(body);
-
-        const head = new THREE.Mesh(new THREE.SphereGeometry(0.3, 16, 16), new THREE.MeshStandardMaterial({ color: 0xf1c40f }));
-        head.position.y = 1.8; group.add(head);
-
-        sceneLobby.add(group);
-        lobbyModels[p.id] = group;
+        const c = Characters.build(p.ch);
+        c.root.position.set(Math.cos(angle) * 6, 0, Math.sin(angle) * 6);
+        c.root.rotation.y = Math.atan2(Math.cos(angle) * 6, Math.sin(angle) * 6);   // mira al centro
+        c.root.scale.setScalar(1.5);
+        sceneLobby.add(c.root);
+        lobbyModels[p.id] = c;
     });
-
     $('lbl-code').innerText = currentRoomCode;
     const me = players.find(p => p.id === socket.id);
     if (me) { $('lbl-myname').innerText = me.name; $('lbl-mychar').innerText = me.ch.toUpperCase(); }
     $('btnStart').style.display = (hostId === socket.id) ? 'block' : 'none';
 }
 
+/* ================= JUEGO ================= */
 function startGameClient(d) {
-    if (isPlaying) return;           // evita arrancar dos veces
+    if (isPlaying) return;
     isPlaying = true;
+    myId = socket.id;
     $('lobby-screen').style.display = 'none';
     $('char-panel').classList.remove('open');
     $('canvas-lobby').style.display = 'none';
     $('canvas-game').style.display = 'block';
     $('game-ui').style.display = 'block';
 
-    // libera el contexto WebGL del lobby antes de crear el del juego
     renderer.dispose();
     renderer.forceContextLoss();
-
     renderer = new THREE.WebGLRenderer({ canvas: $('canvas-game'), antialias: false });
     renderer.setSize(window.innerWidth, window.innerHeight);
     renderer.setPixelRatio(1);
 
     sceneGame = new THREE.Scene();
-    sceneGame.background = new THREE.Color(0x87ceeb);
-    sceneGame.fog = new THREE.Fog(0x87ceeb, 20, 100);
+    sceneGame.background = new THREE.Color(0x8fd0f0);
+    sceneGame.fog = new THREE.Fog(0x8fd0f0, 60, 220);
 
-    cameraGame = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 500);
+    cameraGame = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 400);
     cameraGame.rotation.order = 'YXZ';
+    sceneGame.add(cameraGame);
 
-    // posición, dirección y velocidad que decide el servidor
-    mySpeed = d.sp;
-    serverMe = null;
-    idleTime = 0;
-    playerYaw = d.yaw;
-    playerPitch = 0;
+    mySpeed = d.sp; myChar = d.ch || myChar; myAbil = Abilities.CH[myChar];
+    serverMe = null; idleTime = 0;
+    playerYaw = d.yaw; playerPitch = 0;
     cameraGame.position.set(d.x, 2, d.z);
 
-    sceneGame.add(new THREE.AmbientLight(0xffffff, 0.7));
-    const dirLight = new THREE.DirectionalLight(0xffffff, 0.5);
-    dirLight.position.set(10, 20, 10);
-    sceneGame.add(dirLight);
+    sceneGame.add(new THREE.AmbientLight(0xffffff, 0.8));
+    const sun = new THREE.DirectionalLight(0xfff2d0, 0.6); sun.position.set(40, 80, 30); sceneGame.add(sun);
 
-    // mismo mapa que el servidor (misma semilla)
-    colliders = crearMapaKonoha(sceneGame, d.seed);
+    mapObj = crearMapaKonoha(sceneGame, d.seed);
+    colliders = mapObj.boxes;
+    FX.init(sceneGame); FX.setScale(window.innerHeight);
+    buildViewmodel();
+    setupAbilityHud();
 
-    setupJoystick();
-    setupCameraTouch();
-    setupActionButtons();
-
-    // entrada al servidor a ritmo fijo (20 veces por segundo)
+    setupJoystick(); setupCameraTouch(); setupActionButtons();
     inputTimer = setInterval(() => {
         socket.emit('move', { dx: inputDx, dz: inputDz, yaw: playerYaw, pitch: playerPitch });
     }, 50);
@@ -143,18 +128,164 @@ function startGameClient(d) {
     animateGame();
 }
 
-let lastTime = performance.now();
+/* ---- brazos en primera persona ---- */
+function buildViewmodel() {
+    const cloak = new THREE.MeshLambertMaterial({ color: 0x14141c });
+    const skin = new THREE.MeshLambertMaterial({ color: (Characters.LOOK[myChar] || {}).skin || 0xf0d2c0 });
+    const mkArm = x => {
+        const g = new THREE.Group();
+        const sleeve = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.26, 0.9), cloak); sleeve.position.z = 0.1;
+        const hand = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.2, 0.22), skin); hand.position.z = -0.42;
+        g.add(sleeve, hand); g.position.set(x, -0.42, -0.55); cameraGame.add(g); return g;
+    };
+    vm = { L: mkArm(-0.4), R: mkArm(0.4), cast: 9, melee: 9, bob: 0 };
+}
+function updateViewmodel(dt, moving) {
+    vm.cast += dt; vm.melee += dt; vm.bob += dt * (moving ? 9 : 2);
+    const b = Math.sin(vm.bob) * (moving ? 0.03 : 0.008);
+    let cL = 0, cR = 0, rx = 0;
+    if (vm.cast < 0.5) { const e = Math.sin(vm.cast / 0.5 * Math.PI); cL = e; cR = e; }
+    let mR = 0;
+    if (vm.melee < 0.35) { const f = vm.melee / 0.35; mR = f < 0.3 ? f / 0.3 : 1 - (f - 0.3) / 0.7; }
+    vm.L.position.set(-0.4 + cL * 0.25, -0.42 + b + cL * 0.22, -0.55 - cL * 0.2);
+    vm.R.position.set(0.4 - cR * 0.25 - mR * 0.3, -0.42 + b + cR * 0.22 + mR * 0.15, -0.55 - cR * 0.2 - mR * 0.15);
+    vm.L.rotation.x = cL * 0.5; vm.R.rotation.x = cR * 0.5 + mR * 0.8; vm.R.rotation.y = mR * 0.6;
+}
+
+/* ---- HUD de habilidades ---- */
+const BTN = ['btn-m1', 'btn-h1', 'btn-h2', 'btn-ult'];
+function setupAbilityHud() {
+    BTN.forEach((id, i) => { $(id).querySelector('.nm').innerText = myAbil.k[i].name; });
+}
+function updateHUD(me) {
+    $('hp-fill').style.width = Math.max(0, me.hp / me.mhp * 100) + '%';
+    $('hp-txt').innerText = me.hp + ' / ' + me.mhp;
+    $('ck-fill').style.width = Math.max(0, me.chakra) + '%';
+    $('ult-fill').style.width = Math.max(0, me.ultCharge) + '%';
+    BTN.forEach((id, i) => {
+        const a = myAbil.k[i], b = $(id), cd = me.cd[i];
+        const ov = b.querySelector('.cdv');
+        if (i === 3) {
+            const ready = me.ultCharge >= 100 && cd <= 0;
+            b.classList.toggle('ready', ready);
+            ov.innerText = cd > 0 ? Math.ceil(cd) : (ready ? '' : me.ultCharge + '%');
+        } else ov.innerText = cd > 0 ? Math.ceil(cd) : '';
+        b.classList.toggle('dim', cd > 0 || (a.cost || 0) > me.chakra);
+    });
+    const s = me.s, t = [];
+    if (s & 1) t.push('🛡 Escudo'); if (s & 2) t.push('🔥 Quemado'); if (s & 4) t.push('☠ Veneno'); if (s & 8) t.push('⛓ Inmóvil');
+    if (s & 16) t.push('❄ Lento'); if (s & 32) t.push('👁 Invisible'); if (s & 64) t.push('✨ Intangible'); if (s & 128) t.push('💫 Aturdido'); if (s & 256) t.push('⚡ Rápido');
+    $('status-txt').innerText = t.join('  ');
+}
+
+/* ---- números de daño, feed, viñeta ---- */
+let dmgCount = 0;
+function floatText(x, y, z, text, color, size) {
+    if (!cameraGame || dmgCount > 24) return;
+    _proj.set(x, y, z).project(cameraGame);
+    if (_proj.z > 1) return;
+    const el = document.createElement('div');
+    el.className = 'dmg'; el.innerText = text; el.style.color = color; el.style.fontSize = (size || 20) + 'px';
+    el.style.left = ((_proj.x * 0.5 + 0.5) * window.innerWidth) + 'px';
+    el.style.top = ((-_proj.y * 0.5 + 0.5) * window.innerHeight) + 'px';
+    $('game-ui').appendChild(el); dmgCount++;
+    setTimeout(() => { el.remove(); dmgCount--; }, 900);
+}
+function feed(text) {
+    const el = document.createElement('div'); el.innerText = text; $('killfeed').appendChild(el);
+    setTimeout(() => el.remove(), 5000);
+    while ($('killfeed').children.length > 4) $('killfeed').firstChild.remove();
+}
+function flashVignette() { const v = $('hit-vignette'); v.style.opacity = 0.75; setTimeout(() => { v.style.opacity = 0; }, 140); }
+function hitMarker() { const c = $('crosshair'); c.classList.add('hit'); setTimeout(() => c.classList.remove('hit'), 120); }
+
+/* ---- eventos del servidor ---- */
+const fxCtx = {
+    pos(id) {
+        if (id === myId) return { x: cameraGame.position.x, y: 2, z: cameraGame.position.z, yaw: playerYaw };
+        const r = remotes[id]; return r ? { x: r.x, y: 2, z: r.z, yaw: r.yaw } : null;
+    }
+};
+function handleEvent(ev) {
+    switch (ev.e) {
+        case 'cast':
+            if (ev.id === myId) { if (ev.t === 'melee') vm.melee = 0; else vm.cast = 0; }
+            else if (remotes[ev.id]) Characters.trigger(remotes[ev.id].c, ev.t === 'melee' ? 'melee' : 'cast');
+            break;
+        case 'hit':
+            if (ev.id === myId) { flashVignette(); FX.addShake(ev.dot ? 0.05 : Math.min(0.5, ev.d * 0.02)); floatText(cameraGame.position.x, 3, cameraGame.position.z, '-' + ev.d, '#ff5252', 18); }
+            else {
+                if (remotes[ev.id]) Characters.trigger(remotes[ev.id].c, 'hurt');
+                floatText(ev.x, 2.9, ev.z, ev.d, ev.dot ? '#ffa94d' : '#ffffff', ev.dot ? 16 : 24);
+                if (ev.by === myId) hitMarker();
+            }
+            break;
+        case 'heal': if (ev.id === myId) floatText(cameraGame.position.x, 3, cameraGame.position.z, '+' + ev.a, '#5dff8a', 22); break;
+        case 'die': {
+            const who = names[ev.id] || '???', by = ev.by ? names[ev.by] : '';
+            feed(by && ev.by !== ev.id ? by + ' eliminó a ' + who : who + ' fue eliminado');
+            if (ev.id === myId) { $('dead-txt').style.display = 'block'; }
+            break;
+        }
+    }
+    FX.event(ev, fxCtx);
+}
+
+/* ---- jugadores remotos ---- */
+function createRemote(p) {
+    const c = Characters.build(p.ch);
+    sceneGame.add(c.root);
+    const plate = Characters.makeNameplate(p.name);
+    sceneGame.add(plate.sprite);
+    return { c, plate, x: p.x, z: p.z, yaw: p.yaw, srv: p, ghost: false, sc: c.rig.scale.x / 0.88 };
+}
+const AURA = { itachi: [0x9a6aff, 3.0], hidan: [0xcc1144, 2.2] };
+function updateRemotes(dt, t) {
+    for (const id in remotes) {
+        const r = remotes[id], s = r.srv;
+        const k = 1 - Math.exp(-dt * 14);
+        const px = r.x, pz = r.z;
+        r.x += (s.x - r.x) * k; r.z += (s.z - r.z) * k;
+        const speed = Math.hypot(r.x - px, r.z - pz) / Math.max(dt, 0.001);
+        let dy = s.yaw - r.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+        r.yaw += dy * (1 - Math.exp(-dt * 16));
+        const c = r.c, invis = !!(s.s & 32) && s.alive;
+        c.root.position.set(r.x, s.y - 2, r.z); c.root.rotation.y = r.yaw;
+        c.root.visible = !invis;
+        const ghost = !!(s.s & 64);
+        if (ghost !== r.ghost) { r.ghost = ghost; Characters.setGhost(c, ghost); }
+        const shield = !!(s.s & 1);
+        c.aura.visible = shield || ghost;
+        if (c.aura.visible) {
+            const a = shield ? (AURA[s.ch] || [0x66ccff, 2.0]) : [0xb090ff, 1.9];
+            c.aura.material.color.setHex(a[0]); c.aura.scale.setScalar(a[1] * (1 + Math.sin(t * 5) * 0.04));
+        }
+        Characters.animate(c, dt, { speed: Math.min(1.2, speed / 7), dead: !s.alive, pitch: s.pitch });
+        r.plate.sprite.visible = s.alive && !invis;
+        r.plate.sprite.position.set(r.x, s.y - 2 + 2.75 * r.sc, r.z);
+        r.plate.set(s.hp, s.mhp);
+        FX.statusAura(id, r.x, s.y - 2, r.z, s.alive ? s.s : 0, dt, t);
+        if (invis && speed > 1 && Math.random() < 0.5) FX.burst(r.x, 0.2, r.z, 1, 0x8a6a3a, 1, 0.5, 0.4, 1);
+    }
+}
+function removeRemote(id) {
+    const r = remotes[id]; if (!r) return;
+    sceneGame.remove(r.c.root); sceneGame.remove(r.plate.sprite);
+    r.c.mats.forEach(m => m.dispose()); delete remotes[id];
+}
+
+/* ---- bucle principal ---- */
 function animateGame() {
     if (!isPlaying) return;
     requestAnimationFrame(animateGame);
 
     const now = performance.now();
     const dt = Math.min(0.1, (now - lastTime) / 1000);
-    lastTime = now;
+    lastTime = now; gameTime += dt;
 
     const dead = serverMe && !serverMe.alive;
+    const locked = dead || (serverMe && serverMe.rt);
 
-    // dirección de movimiento en coordenadas del mundo (longitud 0 o 1)
     _moveDir.set(0, 0, 0);
     if (!dead) {
         if (keys.w) _moveDir.z -= 1;
@@ -164,42 +295,40 @@ function animateGame() {
         _moveDir.normalize();
         _moveDir.applyAxisAngle(_up, playerYaw);
     }
-    inputDx = _moveDir.x;
-    inputDz = _moveDir.z;
-    const moving = _moveDir.lengthSq() > 0;
+    inputDx = _moveDir.x; inputDz = _moveDir.z;
+    const moving = _moveDir.lengthSq() > 0 && !locked;
 
-    // predicción local: misma función de movimiento que el servidor
     const pos = cameraGame.position;
+    const mv = serverMe ? serverMe.mv : 1;
     if (moving) {
-        const r = MapData.slide(colliders, pos.x, pos.z, _moveDir.x * mySpeed * dt, _moveDir.z * mySpeed * dt);
-        pos.x = r.x;
-        pos.z = r.z;
-        idleTime = 0;
-    } else {
-        idleTime += dt;
-    }
+        const r = MapData.slide(colliders, pos.x, pos.z, _moveDir.x * mySpeed * mv * dt, _moveDir.z * mySpeed * mv * dt);
+        pos.x = r.x; pos.z = r.z; idleTime = 0;
+    } else idleTime += dt;
     pos.y = 2;
 
-    // reconciliación con el servidor
     if (serverMe) {
-        const ex = serverMe.x - pos.x, ez = serverMe.z - pos.z;
-        const err = Math.hypot(ex, ez);
-        if (err > 6) {
-            // desincronización grave: obedece al servidor
-            pos.x = serverMe.x; pos.z = serverMe.z;
-        } else if (idleTime > 0.4 && err > 0.01) {
-            // quieto: acércate suavemente a la posición del servidor
-            const k = Math.min(1, dt * 8);
-            pos.x += ex * k; pos.z += ez * k;
-        }
+        const ex = serverMe.x - pos.x, ez = serverMe.z - pos.z, err = Math.hypot(ex, ez);
+        if (serverMe.kb) { const k = Math.min(1, dt * 14); pos.x += ex * k; pos.z += ez * k; idleTime = 0; }   // empujones/dash: sigue al servidor
+        else if (err > 6) { pos.x = serverMe.x; pos.z = serverMe.z; }
+        else if (idleTime > 0.4 && err > 0.01) { const k = Math.min(1, dt * 8); pos.x += ex * k; pos.z += ez * k; }
     }
 
-    cameraGame.rotation.y = playerYaw;
-    cameraGame.rotation.x = playerPitch;
+    const sh = FX.getShake();
+    cameraGame.rotation.y = playerYaw + rs() * sh * 0.03;
+    cameraGame.rotation.x = playerPitch + rs() * sh * 0.03;
+    cameraGame.rotation.z = rs() * sh * 0.02;
+
+    updateViewmodel(dt, moving);
+    updateRemotes(dt, gameTime);
+    mapObj.update(dt, gameTime);
+    FX.ambient(pos.x, pos.z, dt);
+    if (serverMe) FX.statusAura('me', pos.x, 0, pos.z, serverMe.alive ? (serverMe.s & ~1 & ~32) : 0, dt, gameTime);
+    FX.update(dt, gameTime);
 
     renderer.render(sceneGame, cameraGame);
 }
 
+/* ================= CONTROLES ================= */
 function setupJoystick() {
     const zone = $('joystick-zone'), knob = $('joystick-knob');
     let joyId = null;
@@ -209,10 +338,8 @@ function setupJoystick() {
         for (let t of e.changedTouches) {
             if (t.identifier === joyId) {
                 const rect = zone.getBoundingClientRect();
-                let dx = t.clientX - (rect.left + rect.width/2);
-                let dy = t.clientY - (rect.top + rect.height/2);
-                const max = rect.width / 2 - 10;
-                const d = Math.hypot(dx, dy);
+                let dx = t.clientX - (rect.left + rect.width / 2), dy = t.clientY - (rect.top + rect.height / 2);
+                const max = rect.width / 2 - 10, d = Math.hypot(dx, dy);
                 if (d > max) { dx = dx / d * max; dy = dy / d * max; }
                 knob.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
                 keys.w = dy < -15; keys.s = dy > 15; keys.a = dx < -15; keys.d = dx > 15;
@@ -228,7 +355,7 @@ function setupCameraTouch() {
     const canvas = $('canvas-game');
     let touchId = null, lastX = 0, lastY = 0;
     canvas.addEventListener('touchstart', e => {
-        if (e.target.id === 'joystick-zone' || e.target.classList.contains('action-btn')) return;
+        if (touchId !== null) return;
         touchId = e.changedTouches[0].identifier; lastX = e.changedTouches[0].clientX; lastY = e.changedTouches[0].clientY;
     }, { passive: false });
     canvas.addEventListener('touchmove', e => {
@@ -236,22 +363,26 @@ function setupCameraTouch() {
             if (t.identifier === touchId) {
                 playerYaw -= (t.clientX - lastX) * 0.005;
                 playerPitch -= (t.clientY - lastY) * 0.005;
-                playerPitch = Math.max(-Math.PI/2 + 0.1, Math.min(Math.PI/2 - 0.1, playerPitch));
+                playerPitch = Math.max(-Math.PI / 2 + 0.1, Math.min(Math.PI / 2 - 0.1, playerPitch));
                 lastX = t.clientX; lastY = t.clientY;
             }
         }
     }, { passive: false });
-    canvas.addEventListener('touchend', e => { for (let t of e.changedTouches) if (t.identifier === touchId) touchId = null; });
+    const end = e => { for (let t of e.changedTouches) if (t.identifier === touchId) touchId = null; };
+    canvas.addEventListener('touchend', end); canvas.addEventListener('touchcancel', end);
 }
 
 function setupActionButtons() {
-    $('btn-m1').ontouchstart = (e) => { e.preventDefault(); socket.emit('act', { n: 0 }); };
-    $('btn-h1').ontouchstart = (e) => { e.preventDefault(); socket.emit('act', { n: 1 }); };
-    $('btn-h2').ontouchstart = (e) => { e.preventDefault(); socket.emit('act', { n: 2 }); };
-    $('btn-ult').ontouchstart = (e) => { e.preventDefault(); socket.emit('act', { n: 3 }); };
+    BTN.forEach((id, n) => {
+        const b = $(id); let timer = null;
+        const fire = () => socket.emit('act', { n });
+        b.ontouchstart = e => { e.preventDefault(); fire(); if (n === 0) timer = setInterval(fire, 120); };   // M1: mantener = ataque continuo
+        const stop = e => { e.preventDefault(); if (timer) { clearInterval(timer); timer = null; } };
+        b.ontouchend = stop; b.ontouchcancel = stop;
+    });
 }
 
-let currentRoomCode = '';
+/* ================= MENÚ / LOBBY ================= */
 $('btn-create').onclick = () => {
     socket.emit('create', { name: $('input-name').value || 'Jugador', ch: $('select-char').value }, res => {
         if (!res.ok) return $('error-msg').innerText = res.err;
@@ -282,25 +413,34 @@ $('btnStart').onclick = () => socket.emit('start');
 
 socket.on('lobby', data => updateLobbyView(data.players, data.host));
 socket.on('begin', data => startGameClient(data));
-socket.on('err', msg => alert("Servidor: " + msg));
+socket.on('err', msg => alert('Servidor: ' + msg));
 
 socket.on('snap', data => {
     if (!isPlaying) return;
-    const me = data.players.find(p => p.id === socket.id);
-    if (me) {
-        serverMe = me;
-        $('hp-fill').style.width = Math.max(0, (me.hp / 100) * 100) + '%';
-        $('ck-fill').style.width = Math.max(0, me.chakra) + '%';
-        $('ult-fill').style.width = Math.max(0, me.ultCharge) + '%';
+    const seen = {};
+    for (const p of data.players) {
+        names[p.id] = p.name; seen[p.id] = true;
+        if (p.id === myId) { serverMe = p; updateHUD(p); continue; }
+        if (!remotes[p.id]) remotes[p.id] = createRemote(p);
+        remotes[p.id].srv = p;
     }
+    for (const id in remotes) if (!seen[id]) removeRemote(id);
+    FX.projSync(data.pr); FX.areaSync(data.ar);
+    for (const ev of data.ev) handleEvent(ev);
 });
 
-// Ajusta renderer y cámara al cambiar el tamaño (rotar, pantalla completa)
+socket.on('end', d => {
+    $('end-title').innerText = d.winner ? (d.winner.name === (names[myId]) && serverMe && serverMe.alive ? '¡VICTORIA!' : 'GANADOR: ' + d.winner.name) : 'EMPATE';
+    $('end-screen').style.display = 'flex';
+});
+$('btn-restart').onclick = () => location.reload();
+
 window.addEventListener('resize', () => {
     const w = window.innerWidth, h = window.innerHeight;
     if (renderer) renderer.setSize(w, h);
     const cam = isPlaying ? cameraGame : cameraLobby;
     if (cam) { cam.aspect = w / h; cam.updateProjectionMatrix(); }
+    if (isPlaying) FX.setScale(h);
 });
 
 $('btn-fullscreen').addEventListener('click', async () => {
@@ -308,13 +448,9 @@ $('btn-fullscreen').addEventListener('click', async () => {
     try {
         if (elem.requestFullscreen) await elem.requestFullscreen();
         else if (elem.webkitRequestFullscreen) await elem.webkitRequestFullscreen();
-
         if (screen.orientation && screen.orientation.lock) await screen.orientation.lock('landscape');
-
         $('btn-fullscreen').style.display = 'none';
-    } catch (err) {
-        console.log("Error fullscreen: ", err);
-    }
+    } catch (err) { console.log('Error fullscreen: ', err); }
 });
 
 window.onload = () => { initLobby3D(); };
