@@ -11,7 +11,7 @@ function resetPlayer(p, s) {
   const c = CH[p.ch] || CH.itachi;
   Object.assign(p, {
     x: s ? s.x : 0, y: 2, z: s ? s.z : 0,
-    vx: 0, vy: 0, vz: 0, kvx: 0, kvz: 0,
+    vx: 0, vy: 0, vz: 0, kvx: 0, kvz: 0, inq: [], lastSeq: 0, lastRecv: 0,
     yaw: s ? Math.atan2(s.x, s.z) : 0, pitch: 0,
     hp: c.hp, mhp: c.hp, chakra: 100, ultCharge: 0, cd: [0, 0, 0, 0],
     stun: 0, root: 0, slowT: 0, slowM: 1, spdT: 0, spdM: 1, invuln: 0, invis: 0,
@@ -29,17 +29,20 @@ function startRound(g) {
   l.forEach((p, i) => resetPlayer(p, MapData.spawnPoint(g.boxes, i, l.length)));
 }
 
-// El cliente manda una DIRECCIÓN; el servidor pone la rapidez.
-function setInput(p, dx, dz, yaw, pitch, jump) {
+// El cliente manda UN PASO de movimiento (dirección) cada 50 ms con un número de secuencia.
+// El servidor consume un paso por tick y avisa hasta qué número procesó (lastSeq) para que el cliente reconcilie.
+function setInput(p, seq, dx, dz, yaw, pitch, jump) {
   if (!p || !p.alive) return;
+  if (!Number.isInteger(seq) || seq <= p.lastRecv) return;      // repetido o atrasado
+  p.lastRecv = seq;
   let fx = Number.isFinite(dx) ? dx : 0, fz = Number.isFinite(dz) ? dz : 0;
   const len = Math.hypot(fx, fz);
   if (len > 1) { fx /= len; fz /= len; }
-  const sp = CH[p.ch].sp;
-  p.vx = fx * sp; p.vz = fz * sp;
-  p.yaw = Number.isFinite(yaw) ? yaw : 0;
+  p.yaw = Number.isFinite(yaw) ? yaw : 0;                       // la puntería no se reconcilia: se usa al instante
   p.pitch = Number.isFinite(pitch) ? pitch : 0;
   if (jump && p.y <= 2.1) p.vy = 10;
+  p.inq.push({ seq, dx: fx, dz: fz });
+  if (p.inq.length > 10) p.inq.shift();
 }
 
 /* ---------- daño y efectos ---------- */
@@ -47,7 +50,7 @@ function kill(g, t, src) {
   t.hp = 0; t.alive = false;
   t.burn = t.poison = t.shield = null;
   t.stun = t.root = t.invis = t.invuln = 0;
-  t.vx = t.vz = t.kvx = t.kvz = 0;
+  t.vx = t.vz = t.kvx = t.kvz = 0; t.inq = [];
   if (src && src !== t) { src.kills++; src.ultCharge = Math.min(100, src.ultCharge + 20); }
   emit(g, { e: 'die', id: t.id, by: src ? src.id : '' });
 }
@@ -323,8 +326,21 @@ function stepPlayer(g, p, dt) {
   if (p.slowT > 0) mv *= p.slowM;
   if (p.spdT > 0) mv *= p.spdM;
   const can = p.stun <= 0 && p.root <= 0;
-  const m = MapData.slide(g.boxes, p.x, p.z, ((can ? p.vx * mv : 0) + p.kvx) * dt, ((can ? p.vz * mv : 0) + p.kvz) * dt);
-  p.x = m.x; p.z = m.z;
+  const sp = CH[p.ch].sp, STEP = MapData.STEP;
+  const steps = p.inq.length > 4 ? 2 : 1;                       // si se acumulan pasos, procesa 2 para ponerse al día
+  for (let i = 0; i < steps; i++) {
+    const inp = p.inq.shift();
+    if (!inp) break;
+    p.lastSeq = inp.seq;
+    if (can) {
+      const m = MapData.slide(g.boxes, p.x, p.z, inp.dx * sp * mv * STEP, inp.dz * sp * mv * STEP);
+      p.x = m.x; p.z = m.z;
+    }
+  }
+  if (p.kvx || p.kvz) {                                          // empujones / dash
+    const m = MapData.slide(g.boxes, p.x, p.z, p.kvx * dt, p.kvz * dt);
+    p.x = m.x; p.z = m.z;
+  }
   const decay = Math.exp(-7 * dt);
   p.kvx *= decay; p.kvz *= decay;
   if (Math.abs(p.kvx) < 0.05) p.kvx = 0;
@@ -353,7 +369,7 @@ function snapshot(g) {
       id: p.id, name: p.name, ch: p.ch,
       x: r2(p.x), y: r2(p.y), z: r2(p.z), yaw: r2(p.yaw), pitch: r2(p.pitch),
       hp: Math.ceil(p.hp), mhp: p.mhp, chakra: Math.round(p.chakra), ultCharge: Math.round(p.ultCharge),
-      cd: p.cd.map(v => Math.round(v * 10) / 10), alive: p.alive, kills: p.kills, s: bits(p),
+      cd: p.cd.map(v => Math.round(v * 10) / 10), alive: p.alive, kills: p.kills, s: bits(p), sq: p.lastSeq,
       mv: (p.slowT > 0 ? p.slowM : 1) * (p.spdT > 0 ? p.spdM : 1),
       rt: p.stun > 0 || p.root > 0 ? 1 : 0,
       kb: Math.hypot(p.kvx, p.kvz) > 1 ? 1 : 0
