@@ -7,6 +7,7 @@
 
   const BOUND = 70;
   const PLAYER_R = 0.6;
+  const STEP = 0.05;          // paso fijo de movimiento (= tick del servidor, 20 Hz)
   const HOUSE_HALF = 4.5;
   const HOUSE_X = [-52, -36, 36, 52];
   const HOUSE_Z = [-28, -12, 4, 20, 36];
@@ -111,5 +112,5 @@
     return SPAWNS[Math.floor(i * SPAWNS.length / n) % SPAWNS.length];
   }
 
-  return { BOUND, PLAYER_R, HOUSE_HALF, TOWER, STAND, POSTS, GATE, LAKE, SPAWNS, generate, hits, slide, rayBox, spawnPoint };
+  return { BOUND, STEP, PLAYER_R, HOUSE_HALF, TOWER, STAND, POSTS, GATE, LAKE, SPAWNS, generate, hits, slide, rayBox, spawnPoint };
 });
