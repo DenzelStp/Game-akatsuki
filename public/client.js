@@ -15,8 +15,13 @@ let keys = { w: false, a: false, s: false, d: false };
 
 // --- Red / predicción ---
 let mySpeed = 7, myAbil = null;
-let serverMe = null, idleTime = 0;
-let inputDx = 0, inputDz = 0, inputTimer = null;
+let serverMe = null;
+// Predicción con reconciliación: cada paso de 50 ms lleva un número; el servidor dice hasta cuál procesó.
+const STEP = MapData.STEP;
+let seq = 0, acc = 0, simX = 0, simZ = 0, curDx = 0, curDz = 0;
+const pending = [];                 // pasos enviados y aún no confirmados por el servidor
+const off = { x: 0, z: 0 };         // desfase visual que se disuelve suavemente tras corregir
+const dbg = { n: 0, sum: 0, max: 0 };
 const _moveDir = new THREE.Vector3();
 const _up = new THREE.Vector3(0, 1, 0);
 const _proj = new THREE.Vector3();
@@ -106,7 +111,7 @@ function startGameClient(d) {
     sceneGame.add(cameraGame);
 
     mySpeed = d.sp; myChar = d.ch || myChar; myAbil = Abilities.CH[myChar];
-    serverMe = null; idleTime = 0;
+    serverMe = null; seq = 0; acc = 0; pending.length = 0; off.x = off.z = 0; simX = d.x; simZ = d.z;
     playerYaw = d.yaw; playerPitch = 0;
     cameraGame.position.set(d.x, 2, d.z);
 
@@ -120,12 +125,25 @@ function startGameClient(d) {
     setupAbilityHud();
 
     setupJoystick(); setupCameraTouch(); setupActionButtons();
-    inputTimer = setInterval(() => {
-        socket.emit('move', { dx: inputDx, dz: inputDz, yaw: playerYaw, pitch: playerPitch });
-    }, 50);
+    prewarm();
 
     lastTime = performance.now();
     animateGame();
+}
+
+/* ---- precompila shaders para que el primer ataque no congele el teléfono ---- */
+function prewarm() {
+    try {
+        const warm = Characters.build('itachi');
+        warm.root.position.set(0, -300, 0);
+        const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5, depthWrite: false }));
+        m.position.set(0, -300, 0);
+        const sp = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true })); sp.position.set(0, -300, 0);
+        sceneGame.add(warm.root, m, sp);
+        renderer.compile(sceneGame, cameraGame);
+        sceneGame.remove(warm.root, m, sp);
+        warm.mats.forEach(x => x.dispose()); m.material.dispose(); m.geometry.dispose(); sp.material.dispose();
+    } catch (e) { console.log('prewarm:', e.message); }
 }
 
 /* ---- brazos en primera persona ---- */
@@ -231,6 +249,22 @@ function handleEvent(ev) {
     FX.event(ev, fxCtx);
 }
 
+/* ---- reconciliación: parte de lo que confirmó el servidor y re-aplica los pasos pendientes ---- */
+function reconcile(me) {
+    while (pending.length && pending[0].seq <= me.sq) pending.shift();
+    let x = me.x, z = me.z;
+    for (const inp of pending) {
+        if (inp.locked) continue;
+        const r = MapData.slide(colliders, x, z, inp.dx * mySpeed * inp.mv * STEP, inp.dz * mySpeed * inp.mv * STEP);
+        x = r.x; z = r.z;
+    }
+    const ex = x - simX, ez = z - simZ, e = Math.hypot(ex, ez);
+    simX = x; simZ = z;
+    if (e > 8) { off.x = off.z = 0; }                 // teletransporte real (salto Kamui): sin suavizar
+    else { off.x -= ex; off.z -= ez; }                 // corrección invisible: se disuelve en ~80 ms
+    dbg.n++; dbg.sum += e; if (e > dbg.max) dbg.max = e;
+}
+
 /* ---- jugadores remotos ---- */
 function createRemote(p) {
     const c = Characters.build(p.ch);
@@ -285,6 +319,7 @@ function animateGame() {
 
     const dead = serverMe && !serverMe.alive;
     const locked = dead || (serverMe && serverMe.rt);
+    const mv = serverMe ? serverMe.mv : 1;
 
     _moveDir.set(0, 0, 0);
     if (!dead) {
@@ -295,23 +330,36 @@ function animateGame() {
         _moveDir.normalize();
         _moveDir.applyAxisAngle(_up, playerYaw);
     }
-    inputDx = _moveDir.x; inputDz = _moveDir.z;
+    curDx = _moveDir.x; curDz = _moveDir.z;
     const moving = _moveDir.lengthSq() > 0 && !locked;
 
-    const pos = cameraGame.position;
-    const mv = serverMe ? serverMe.mv : 1;
-    if (moving) {
-        const r = MapData.slide(colliders, pos.x, pos.z, _moveDir.x * mySpeed * mv * dt, _moveDir.z * mySpeed * mv * dt);
-        pos.x = r.x; pos.z = r.z; idleTime = 0;
-    } else idleTime += dt;
-    pos.y = 2;
-
-    if (serverMe) {
-        const ex = serverMe.x - pos.x, ez = serverMe.z - pos.z, err = Math.hypot(ex, ez);
-        if (serverMe.kb) { const k = Math.min(1, dt * 14); pos.x += ex * k; pos.z += ez * k; idleTime = 0; }   // empujones/dash: sigue al servidor
-        else if (err > 6) { pos.x = serverMe.x; pos.z = serverMe.z; }
-        else if (idleTime > 0.4 && err > 0.01) { const k = Math.min(1, dt * 8); pos.x += ex * k; pos.z += ez * k; }
+    // Pasos fijos de 50 ms (igual que el servidor). Si un frame se retrasa, se recuperan los pasos perdidos.
+    acc += Math.min(dt, 0.3);
+    let guard = 0;
+    while (acc >= STEP && guard++ < 6) {
+        acc -= STEP;
+        if (dead) continue;
+        seq++;
+        if (!locked) {
+            const r = MapData.slide(colliders, simX, simZ, curDx * mySpeed * mv * STEP, curDz * mySpeed * mv * STEP);
+            simX = r.x; simZ = r.z;
+        }
+        pending.push({ seq, dx: curDx, dz: curDz, mv, locked: !!locked });
+        if (pending.length > 40) pending.shift();
+        socket.emit('move', { seq, dx: curDx, dz: curDz, yaw: playerYaw, pitch: playerPitch });
     }
+    if (acc >= STEP) acc = 0;
+
+    // posición visible = paso simulado + avance parcial + desfase de corrección que se disuelve
+    let vx = simX, vz = simZ;
+    if (moving && acc > 0) {
+        const r = MapData.slide(colliders, simX, simZ, curDx * mySpeed * mv * acc, curDz * mySpeed * mv * acc);
+        vx = r.x; vz = r.z;
+    }
+    const kd = Math.exp(-dt * 12);
+    off.x *= kd; off.z *= kd;
+    const pos = cameraGame.position;
+    pos.set(vx + off.x, 2, vz + off.z);
 
     const sh = FX.getShake();
     cameraGame.rotation.y = playerYaw + rs() * sh * 0.03;
@@ -420,7 +468,7 @@ socket.on('snap', data => {
     const seen = {};
     for (const p of data.players) {
         names[p.id] = p.name; seen[p.id] = true;
-        if (p.id === myId) { serverMe = p; updateHUD(p); continue; }
+        if (p.id === myId) { serverMe = p; updateHUD(p); reconcile(p); continue; }
         if (!remotes[p.id]) remotes[p.id] = createRemote(p);
         remotes[p.id].srv = p;
     }
