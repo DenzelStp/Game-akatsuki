@@ -49,10 +49,29 @@
   #joystick-zone { position:absolute; bottom:30px; left:30px; width:130px; height:130px; background:rgba(255,255,255,0.1); border-radius:50%; pointer-events:auto; border:2px solid rgba(255,255,255,0.3); }
   #joystick-knob { position:absolute; top:50%; left:50%; width:60px; height:60px; background:rgba(255,255,255,0.5); border-radius:50%; transform:translate(-50%, -50%); }
   
-  #action-btns { position:absolute; bottom:30px; right:30px; display:grid; grid-template-columns:70px 70px; gap:10px; pointer-events:auto; }
-  .action-btn { width:70px; height:70px; border-radius:50%; background:rgba(192, 57, 43, 0.7); border:2px solid #fff; color:#fff; font-weight:bold; font-size:13px; display:flex; align-items:center; justify-content:center; }
+  #action-btns { position:absolute; bottom:24px; right:24px; display:grid; grid-template-columns:78px 78px; gap:10px; pointer-events:auto; }
+  .action-btn { position:relative; width:78px; height:78px; border-radius:50%; background:rgba(192, 57, 43, 0.75); border:2px solid #fff; color:#fff; font-weight:bold; font-size:9px; line-height:1.1; padding:4px; display:flex; align-items:center; justify-content:center; text-align:center; overflow:hidden; touch-action:none; }
   .action-btn:active { background:#e74c3c; }
-  #btn-ult { background:rgba(241, 196, 15, 0.8); color:#000; }
+  .action-btn .nm { position:relative; z-index:1; text-shadow:0 0 3px #000; }
+  .action-btn .cdv { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; font-size:22px; background:rgba(0,0,0,0.55); z-index:2; }
+  .action-btn .cdv:empty { display:none; }
+  .action-btn.dim { opacity:0.7; }
+  #btn-m1 { background:rgba(52,152,219,0.75); }
+  #btn-ult { background:rgba(120,120,120,0.8); color:#fff; }
+  #btn-ult.ready { background:rgba(241,196,15,0.95); color:#000; animation:pulse 0.8s infinite alternate; }
+  #btn-ult.ready .nm { text-shadow:none; }
+  @keyframes pulse { from { box-shadow:0 0 6px #f1c40f; } to { box-shadow:0 0 22px #fff3a0; } }
+  #hp-txt { position:absolute; top:19px; left:28px; font-size:11px; font-weight:bold; text-shadow:0 0 3px #000; }
+  #status-txt { position:absolute; top:78px; left:20px; font-size:13px; font-weight:bold; text-shadow:0 0 3px #000; }
+  #killfeed { position:absolute; top:60px; right:15px; text-align:right; font-size:13px; font-weight:bold; text-shadow:0 0 3px #000; }
+  #killfeed div { background:rgba(0,0,0,0.45); padding:3px 8px; margin-bottom:3px; border-radius:4px; }
+  #hit-vignette { position:absolute; inset:0; box-shadow:inset 0 0 120px 40px rgba(255,0,0,0.9); opacity:0; transition:opacity 0.25s; }
+  #crosshair.hit { border-color:#ff3030; transform:translate(-50%,-50%) scale(1.5); }
+  .dmg { position:absolute; font-weight:900; text-shadow:0 0 4px #000, 0 0 2px #000; pointer-events:none; transform:translate(-50%,-50%); animation:floatUp 0.9s ease-out forwards; }
+  @keyframes floatUp { from { opacity:1; margin-top:0; } to { opacity:0; margin-top:-60px; } }
+  #dead-txt { display:none; position:absolute; top:40%; width:100%; text-align:center; font-size:34px; font-weight:900; color:#e74c3c; text-shadow:0 0 10px #000; }
+  #end-screen { display:none; position:absolute; inset:0; background:rgba(0,0,0,0.8); z-index:50; flex-direction:column; align-items:center; justify-content:center; gap:20px; }
+  #end-title { font-size:40px; font-weight:900; color:#f1c40f; text-shadow:0 0 12px #e67e22; }
 </style>
 </head>
 <body>
@@ -106,22 +125,35 @@
 </div>
 
 <div id="game-ui">
+  <div id="hit-vignette"></div>
   <div id="crosshair"></div>
   <div id="hud-bars">
     <div class="bar-bg"><div id="hp-fill" class="bar-fill"></div></div>
     <div class="bar-bg"><div id="ck-fill" class="bar-fill"></div></div>
     <div class="bar-bg"><div id="ult-fill" class="bar-fill"></div></div>
   </div>
+  <div id="hp-txt"></div>
+  <div id="status-txt"></div>
+  <div id="killfeed"></div>
+  <div id="dead-txt">ELIMINADO</div>
   <div id="joystick-zone"><div id="joystick-knob"></div></div>
   <div id="action-btns">
-    <button class="action-btn" id="btn-m1">ATACAR</button>
-    <button class="action-btn" id="btn-h1">HAB 1</button>
-    <button class="action-btn" id="btn-h2">HAB 2</button>
-    <button class="action-btn" id="btn-ult">ÚLTI</button>
+    <button class="action-btn" id="btn-m1"><span class="nm">ATACAR</span><span class="cdv"></span></button>
+    <button class="action-btn" id="btn-h1"><span class="nm">HAB 1</span><span class="cdv"></span></button>
+    <button class="action-btn" id="btn-h2"><span class="nm">HAB 2</span><span class="cdv"></span></button>
+    <button class="action-btn" id="btn-ult"><span class="nm">ÚLTI</span><span class="cdv"></span></button>
   </div>
 </div>
 
+<div id="end-screen">
+  <div id="end-title">FIN</div>
+  <button class="btn btn-rojo" id="btn-restart">VOLVER AL MENÚ</button>
+</div>
+
+<script src="abilities.js"></script>
 <script src="mapdata.js"></script>
+<script src="characters.js"></script>
+<script src="fx.js"></script>
 <script src="mapa.js"></script>
 <script src="client.js"></script>
 </body>
