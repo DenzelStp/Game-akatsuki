@@ -107,7 +107,7 @@ io.on('connection', socket => {
   on('move', d => {
     const room = rooms[socket.data.code];
     if (!room || room.state !== 'playing') return;
-    G.setInput(room.players[socket.id], d.dx, d.dz, d.yaw, d.pitch, d.jump);
+    G.setInput(room.players[socket.id], d.seq, d.dx, d.dz, d.yaw, d.pitch, d.jump);
   });
 
   on('act', ({ n }) => {
