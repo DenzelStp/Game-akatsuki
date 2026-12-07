@@ -37,21 +37,12 @@ function startLoop(code) {
 
     G.step(room, TICK / 1000);
 
-    io.to(code).emit('snap', {
-      t: room.t,
-      players: Object.values(room.players).map(p => ({
-        id: p.id, name: p.name, ch: p.ch,
-        x: p.x, y: p.y, z: p.z,
-        yaw: p.yaw, pitch: p.pitch,
-        hp: p.hp, chakra: p.chakra, ultCharge: p.ultCharge,
-        cd: p.cd, stun: p.stun, alive: p.alive
-      }))
-    });
+    io.to(code).emit('snap', G.snapshot(room));
 
     const alive = Object.values(room.players).filter(p => p.alive);
     if (alive.length <= 1 && room.state === 'playing') {
       room.state = 'ended';
-      io.to(code).emit('end', { winner: alive[0] ? { name: alive[0].name, ch: alive[0].ch } : null });
+      io.to(code).emit('end', { winner: alive[0] ? { name: alive[0].name, ch: alive[0].ch, kills: alive[0].kills } : null });
       clearInterval(room.loop); room.loop = null;
     }
   }, TICK);
@@ -65,7 +56,7 @@ io.on('connection', socket => {
 
   on('create', ({ name, ch }, cb) => {
     const code = code4();
-    const room = { code, host: socket.id, state: 'lobby', players: {}, t: 0, loop: null, seed: 0, boxes: [] };
+    const room = { code, host: socket.id, state: 'lobby', players: {}, t: 0, loop: null, seed: 0, boxes: [], events: [], proj: [], areas: [], pid: 0 };
     rooms[code] = room;
     socket.join(code);
     room.players[socket.id] = G.newPlayer(socket.id, cleanName(name), G.CH[ch] ? ch : 'itachi');
@@ -108,7 +99,7 @@ io.on('connection', socket => {
 
     // Cada jugador recibe su propio punto de inicio y su velocidad
     for (const p of Object.values(room.players)) {
-      io.to(p.id).emit('begin', { seed: room.seed, sp: G.CH[p.ch].sp, x: p.x, z: p.z, yaw: p.yaw });
+      io.to(p.id).emit('begin', { seed: room.seed, sp: G.CH[p.ch].sp, ch: p.ch, x: p.x, z: p.z, yaw: p.yaw });
     }
     startLoop(code);
   });
@@ -138,3 +129,4 @@ io.on('connection', socket => {
 
 const PORT = process.env.PORT || 3000;
 srv.listen(PORT, () => console.log('Akatsuki 3D Server en puerto ' + PORT));
+module.exports = { rooms };
